@@ -62,4 +62,14 @@ object Commands {
             ?: installed.filter { name.length >= 3 && squash(it.label).contains(name) }
                 .minByOrNull { it.label.length }
     }
+
+    private val yesWords = listOf("হ্যাঁ", "হাঁ", "হ্যা", "হা ", "yes", "ঠিক আছে", "ঠিকআছে", "পাঠাও", "করো", "ok", "okay", "সম্মতি")
+    private val noWords = listOf("না", "no", "থাম", "বাতিল", "cancel", "stop")
+
+    /** হ্যাঁ/না উত্তর বোঝে; সন্দেহ থাকলে false (অর্থাৎ "না")। */
+    fun isYes(answer: String): Boolean {
+        val a = " " + clean(answer).trim() + " "
+        if (noWords.any { a.contains(it) }) return false
+        return yesWords.any { a.contains(it) }
+    }
 }

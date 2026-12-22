@@ -35,4 +35,13 @@ class CommandsTest {
         assertTrue(Commands.isOpenCommand("ক্যামেরা চালু করো"))
         assertFalse(Commands.isOpenCommand("আজ কেমন আছো"))
     }
+
+    @Test fun yesNo() {
+        assertTrue(Commands.isYes("হ্যাঁ"))
+        assertTrue(Commands.isYes("হ্যাঁ পাঠাও"))
+        assertTrue(Commands.isYes("yes"))
+        assertFalse(Commands.isYes("না"))
+        assertFalse(Commands.isYes("না পাঠিও না"))
+        assertFalse(Commands.isYes("কিছু একটা"))
+    }
 }
