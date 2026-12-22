@@ -44,4 +44,32 @@ class CommandsTest {
         assertFalse(Commands.isYes("না পাঠিও না"))
         assertFalse(Commands.isYes("কিছু একটা"))
     }
+
+    @Test fun localCommands() {
+        assertEquals(Commands.Local.SCROLL_UP, Commands.local("স্ক্রল আপ"))
+        assertEquals(Commands.Local.SCROLL_UP, Commands.local("scroll up"))
+        assertEquals(Commands.Local.SCROLL_DOWN, Commands.local("স্ক্রল ডাউন"))
+        assertEquals(Commands.Local.SCROLL_DOWN, Commands.local("ফেসবুকে নিচে স্ক্রল করো"))
+        assertEquals(Commands.Local.LOCK, Commands.local("ফোন লক করো"))
+        assertEquals(Commands.Local.LOCK, Commands.local("স্ক্রিন অফ করো"))
+        assertEquals(Commands.Local.VOL_UP, Commands.local("ভলিউম বাড়াও"))
+        assertEquals(Commands.Local.VOL_UP, Commands.local("ভলিউম আপ"))
+        assertEquals(Commands.Local.VOL_DOWN, Commands.local("ভলিউম কমাও"))
+        assertEquals(Commands.Local.TORCH_ON, Commands.local("টর্চ জ্বালাও"))
+        assertEquals(Commands.Local.TORCH_OFF, Commands.local("টর্চ নেভাও"))
+        assertEquals(Commands.Local.BACK, Commands.local("পেছনে যাও"))
+        assertEquals(Commands.Local.HOME, Commands.local("হোমে যাও"))
+        assertEquals(Commands.Local.SCREENSHOT, Commands.local("স্ক্রিনশট নাও"))
+    }
+
+    @Test fun localDoesNotStealRealTasks() {
+        assertNull(Commands.local("ইউটিউব খোলো"))
+        assertNull(Commands.local("হোয়াটসঅ্যাপ খুলে রাহিমকে লেখো আমি আসছি"))
+        assertNull(Commands.local("ফেসবুকে পোস্ট করো আজ আমি অনেক খুশি"))
+    }
+
+    @Test fun stopWord() {
+        assertTrue(Commands.isStop("থামো"))
+        assertFalse(Commands.isStop("ইউটিউব খোলো"))
+    }
 }

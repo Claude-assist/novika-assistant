@@ -1,0 +1,67 @@
+package com.novika.assistant
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** একটি AI প্রোভাইডার (Gemini বা OpenAI-সামঞ্জস্যপূর্ণ যেকোনো: Groq, Cerebras, OpenRouter, Mistral…) */
+data class Provider(
+    val id: String,
+    val name: String,
+    val type: String,        // "gemini" | "openai"
+    val baseUrl: String,
+    val model: String,
+    val key: String,
+    val enabled: Boolean = true
+)
+
+object Providers {
+
+    class Preset(val name: String, val type: String, val baseUrl: String, val model: String)
+
+    val PRESETS = listOf(
+        Preset("Gemini", "gemini", "", "gemini-3-flash-preview"),
+        Preset("Groq", "openai", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+        Preset("Cerebras", "openai", "https://api.cerebras.ai/v1", "llama-3.3-70b"),
+        Preset("OpenRouter", "openai", "https://openrouter.ai/api/v1", "openai/gpt-oss-120b:free"),
+        Preset("Mistral", "openai", "https://api.mistral.ai/v1", "mistral-small-latest"),
+        Preset("কাস্টম (OpenAI-সামঞ্জস্যপূর্ণ)", "openai", "https://", "")
+    )
+
+    private fun prefs(c: Context) = c.getSharedPreferences("novika", Context.MODE_PRIVATE)
+
+    fun newId() = UUID.randomUUID().toString().take(8)
+
+    fun load(c: Context): MutableList<Provider> {
+        val p = prefs(c)
+        val out = ArrayList<Provider>()
+        val raw = p.getString("providers", null)
+        if (raw != null) {
+            val a = JSONArray(raw)
+            for (i in 0 until a.length()) {
+                val o = a.getJSONObject(i)
+                out.add(Provider(
+                    o.optString("id", newId()), o.optString("name"), o.optString("type", "openai"),
+                    o.optString("baseUrl"), o.optString("model"), o.optString("key"), o.optBoolean("enabled", true)
+                ))
+            }
+        } else {
+            // পুরোনো ভার্সনের একক Gemini key থাকলে সেটাই প্রথম প্রোভাইডার
+            val old = p.getString("key", "") ?: ""
+            if (old.isNotBlank()) out.add(Provider(newId(), "Gemini", "gemini", "", PRESETS[0].model, old))
+        }
+        return out
+    }
+
+    fun save(c: Context, list: List<Provider>) {
+        val a = JSONArray()
+        for (p in list) a.put(JSONObject()
+            .put("id", p.id).put("name", p.name).put("type", p.type).put("baseUrl", p.baseUrl)
+            .put("model", p.model).put("key", p.key).put("enabled", p.enabled))
+        prefs(c).edit().putString("providers", a.toString()).apply()
+    }
+
+    /** চালু ও key আছে, এমন প্রোভাইডার — তালিকার ক্রমই অগ্রাধিকার */
+    fun active(c: Context): List<Provider> = load(c).filter { it.enabled && it.key.isNotBlank() }
+}

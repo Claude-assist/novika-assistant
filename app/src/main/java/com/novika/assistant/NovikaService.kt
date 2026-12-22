@@ -2,12 +2,16 @@ package com.novika.assistant
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,6 +21,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -28,7 +34,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** স্ক্রিন পড়া, ট্যাপ/টাইপ করা, ওভারলে (থামাও বাটন) ও কথা বলা — সবই এখানে। */
+/** স্ক্রিন পড়া, ট্যাপ/টাইপ, ভাসমান মাইক বাটন, ওভারলে ও কথা বলা — সবই এখানে। */
 class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     class Snapshot(
@@ -39,7 +45,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     ) {
         fun node(id: Int): AccessibilityNodeInfo? = nodes.getOrNull(id)
         fun label(id: Int): String = labels.getOrElse(id) { "" }
-        fun firstScrollable(): AccessibilityNodeInfo? = nodes.firstOrNull { it.isScrollable }
     }
 
     companion object {
@@ -50,6 +55,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             "bkash", "nagad", "upay", "rocket", "dutchbangla", "brac", "ibbl", "paisa",
             "walletnfcrel", "paypal", "binance", "bank"
         )
+        private const val ACCENT = 0xFF6C63FF.toInt()
+        private const val RECORDING = 0xFFE5484D.toInt()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -59,15 +66,21 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var box: LinearLayout? = null
     private var statusView: TextView? = null
     private var buttonRow: LinearLayout? = null
+    private var bubble: TextView? = null
     private var recognizer: SpeechRecognizer? = null
+    private var listening = false
+    private var hideRunnable: Runnable? = null
 
     @Volatile var current: Agent? = null
     @Volatile private var pendingAsk: CountDownLatch? = null
+    @Volatile private var pendingAnswer: AtomicReference<String>? = null
+
+    private fun prefs() = getSharedPreferences("novika", Context.MODE_PRIVATE)
 
     override fun onServiceConnected() {
         instance = this
         tts = TextToSpeech(this, this)
-        main.post { buildOverlay() }
+        main.post { buildOverlay(); refreshBubble() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -79,7 +92,9 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         pendingAsk?.countDown()
         main.post {
             recognizer?.destroy()
-            box?.let { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } }
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            box?.let { runCatching { wm.removeView(it) } }
+            bubble?.let { runCatching { wm.removeView(it) } }
         }
         tts?.shutdown()
         super.onDestroy()
@@ -90,21 +105,33 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         ttsReady = tts?.setLanguage(Locale("bn", "BD"))?.let { it >= TextToSpeech.LANG_AVAILABLE } ?: false
     }
 
-    // ---------------- কাজ চালু/বন্ধ ----------------
+    // ---------------- কমান্ড ও কাজ ----------------
+
+    /** ভাসমান বাটন বা অ্যাপ থেকে আসা যেকোনো কথা */
+    fun handleCommand(text: String) {
+        showBox("“$text”")
+        val local = Commands.local(text)
+        when {
+            Commands.isStop(text) -> stopTask()
+            local != null -> {
+                if (perform(local)) hideLater(1500) else flash("এই ফোনে এটা করা গেল না")
+            }
+            else -> startTask(text)
+        }
+    }
 
     fun startTask(task: String) {
-        val key = getSharedPreferences("novika", MODE_PRIVATE).getString("key", "") ?: ""
-        if (key.isBlank()) {
-            finishTask("আগে Gemini API key সেভ করুন।")
+        if (Providers.active(this).isEmpty()) {
+            finishTask("আগে অ্যাপ খুলে একটি AI প্রোভাইডার ও key যোগ করুন।")
             return
         }
         current = null
         pendingAsk?.countDown()
-        val agent = Agent(this, key, task)
+        val agent = Agent(this, task)
         current = agent
         main.post {
             showBox("কাজ শুরু করছি…")
-            setButtons(listOf(stopButton()))
+            setButtons(listOf(stopPair()))
         }
         Thread { agent.run() }.start()
     }
@@ -126,8 +153,23 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             showBox(message)
             setButtons(emptyList())
             speak(message)
-            main.postDelayed({ if (current == null) box?.visibility = android.view.View.GONE }, 9000)
+            hideLater(9000)
         }
+    }
+
+    private fun flash(message: String) {
+        main.post {
+            showBox(message)
+            setButtons(emptyList())
+            hideLater(2000)
+        }
+    }
+
+    private fun hideLater(ms: Long) {
+        hideRunnable?.let { main.removeCallbacks(it) }
+        val r = Runnable { if (current == null && pendingAsk == null && !listening) box?.visibility = View.GONE }
+        hideRunnable = r
+        main.postDelayed(r, ms)
     }
 
     fun speak(text: String) {
@@ -140,6 +182,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     fun ask(question: String): String {
         val latch = CountDownLatch(1)
         val answer = AtomicReference("উত্তর পাওয়া যায়নি")
+        pendingAnswer = answer
         pendingAsk = latch
         main.post {
             showBox(question)
@@ -147,36 +190,46 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             setButtons(listOf(
                 "হ্যাঁ" to { answer.set("হ্যাঁ"); latch.countDown() },
                 "না" to { answer.set("না"); latch.countDown() },
-                "🎤 বলুন" to { listenOnce { t -> answer.set(t); latch.countDown() } },
+                "🎤 বলুন" to { onBubbleTap() },
                 stopPair()
             ))
         }
         latch.await(120, TimeUnit.SECONDS)
         pendingAsk = null
-        main.post { setButtons(listOf(stopButton())) }
+        pendingAnswer = null
+        main.post { setButtons(listOf(stopPair())) }
         return answer.get()
     }
 
     private fun listenOnce(onText: (String) -> Unit) {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            statusView?.text = "কথা শোনার সার্ভিস নেই, হ্যাঁ/না চাপুন।"
+            showBox("কথা শোনার সার্ভিস নেই।")
             return
         }
         recognizer?.destroy()
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         recognizer = r
+        showBox("শুনছি…")
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { statusView?.text = "শুনছি…" }
+            override fun onReadyForSpeech(params: Bundle?) { setListening(true) }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onError(error: Int) { statusView?.text = "শুনতে পাইনি। আবার 🎤 চাপুন বা হ্যাঁ/না চাপুন।" }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onError(error: Int) {
+                setListening(false)
+                val msg = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+                    "মাইকের অনুমতি দিন: Settings → Apps → নোভিকা → Permissions"
+                else "শুনতে পাইনি। মাইক বাটন আবার চাপুন।"
+                showBox(msg)
+                hideLater(3000)
+            }
             override fun onResults(results: Bundle?) {
+                setListening(false)
                 val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (t != null) onText(t) else statusView?.text = "শুনতে পাইনি।"
+                if (t != null) onText(t) else { showBox("শুনতে পাইনি।"); hideLater(2500) }
             }
         })
         r.startListening(
@@ -186,10 +239,31 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         )
     }
 
+    private fun setListening(on: Boolean) {
+        listening = on
+        (bubble?.background as? GradientDrawable)?.setColor(if (on) RECORDING else ACCENT)
+    }
+
+    private fun onBubbleTap() {
+        if (listening) {
+            recognizer?.cancel()
+            setListening(false)
+            hideLater(500)
+            return
+        }
+        tts?.stop()
+        val asking = pendingAsk
+        val answer = pendingAnswer
+        if (asking != null && answer != null) {
+            listenOnce { t -> answer.set(t); asking.countDown() }
+        } else {
+            listenOnce { t -> handleCommand(t) }
+        }
+    }
+
     // ---------------- ওভারলে ----------------
 
     private fun stopPair(): Pair<String, () -> Unit> = "⏹ থামাও" to { stopTask() }
-    private fun stopButton() = stopPair()
 
     private fun buildOverlay() {
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -199,10 +273,10 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
-                setColor(0xEE1E1B4B.toInt())
-                cornerRadius = 16 * density
+                setColor(0xEE141830.toInt())
+                cornerRadius = 18 * density
             }
-            visibility = android.view.View.GONE
+            visibility = View.GONE
         }
         val s = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -219,17 +293,75 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = (72 * density).toInt()
+            y = (96 * density).toInt()
         }
         wm.addView(b, lp)
         box = b
         statusView = s
         buttonRow = row
+
+        buildBubble(wm, density)
+    }
+
+    private fun buildBubble(wm: WindowManager, density: Float) {
+        val size = (56 * density).toInt()
+        val m = resources.displayMetrics
+        val v = TextView(this).apply {
+            text = "🎤"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            alpha = 0.92f
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT) }
+            elevation = 8f
+        }
+        val lp = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = prefs().getInt("bx", m.widthPixels - size - (8 * density).toInt())
+            y = prefs().getInt("by", m.heightPixels / 2)
+        }
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var dragged = false
+        val slop = 12 * density
+        v.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y; dragged = false; true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - downX; val dy = e.rawY - downY
+                    if (dragged || Math.abs(dx) > slop || Math.abs(dy) > slop) {
+                        dragged = true
+                        lp.x = (startX + dx).toInt().coerceIn(0, m.widthPixels - size)
+                        lp.y = (startY + dy).toInt().coerceIn(0, m.heightPixels - size)
+                        runCatching { wm.updateViewLayout(v, lp) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragged) prefs().edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
+                    else onBubbleTap()
+                    true
+                }
+                else -> false
+            }
+        }
+        v.visibility = View.GONE
+        wm.addView(v, lp)
+        bubble = v
+    }
+
+    /** সেটিংসে চালু/বন্ধ বদলালে ডাকা হয় */
+    fun refreshBubble() {
+        main.post { bubble?.visibility = if (prefs().getBoolean("bubble", true)) View.VISIBLE else View.GONE }
     }
 
     private fun showBox(text: String) {
         statusView?.text = text
-        box?.visibility = android.view.View.VISIBLE
+        box?.visibility = View.VISIBLE
     }
 
     private fun setButtons(items: List<Pair<String, () -> Unit>>) {
@@ -308,13 +440,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         }
         val r = Rect()
         node.getBoundsInScreen(r)
-        return tapAt(r.centerX().toFloat(), r.centerY().toFloat())
+        return swipePath(r.centerX().toFloat(), r.centerY().toFloat(), r.centerX().toFloat(), r.centerY().toFloat(), 60)
     }
 
-    private fun tapAt(x: Float, y: Float): Boolean {
-        val path = Path().apply { moveTo(x, y) }
+    private fun swipePath(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long): Boolean {
+        val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
         val g = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, ms))
             .build()
         return dispatchGesture(g, null, null)
     }
@@ -344,13 +476,44 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         return target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
     }
 
-    fun scroll(node: AccessibilityNodeInfo, down: Boolean): Boolean =
-        node.performAction(
-            if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        )
-
     fun back() = performGlobalAction(GLOBAL_ACTION_BACK)
     fun home() = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    /** AI ছাড়া সরাসরি চালানো যায় এমন সিস্টেম কাজ */
+    fun perform(a: Commands.Local): Boolean {
+        val m = resources.displayMetrics
+        val x = m.widthPixels / 2f
+        return when (a) {
+            // SCROLL_DOWN = কন্টেন্ট নিচে নামে = আঙুল ওপরে ওঠে
+            Commands.Local.SCROLL_DOWN -> swipePath(x, m.heightPixels * 0.72f, x, m.heightPixels * 0.30f, 350)
+            Commands.Local.SCROLL_UP -> swipePath(x, m.heightPixels * 0.30f, x, m.heightPixels * 0.72f, 350)
+            Commands.Local.BACK -> back()
+            Commands.Local.HOME -> home()
+            Commands.Local.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            Commands.Local.NOTIFICATIONS -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            Commands.Local.LOCK ->
+                Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            Commands.Local.SCREENSHOT ->
+                Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            Commands.Local.VOL_UP -> volume(AudioManager.ADJUST_RAISE)
+            Commands.Local.VOL_DOWN -> volume(AudioManager.ADJUST_LOWER)
+            Commands.Local.TORCH_ON -> torch(true)
+            Commands.Local.TORCH_OFF -> torch(false)
+        }
+    }
+
+    private fun volume(direction: Int): Boolean = runCatching {
+        (getSystemService(AUDIO_SERVICE) as AudioManager)
+            .adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+    }.isSuccess
+
+    private fun torch(on: Boolean): Boolean = runCatching {
+        val cm = getSystemService(CAMERA_SERVICE) as CameraManager
+        val id = cm.cameraIdList.first {
+            cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+        cm.setTorchMode(id, on)
+    }.isSuccess
 
     fun installedApps(): List<Commands.App> {
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)

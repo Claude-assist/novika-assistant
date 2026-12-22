@@ -72,4 +72,45 @@ object Commands {
         if (noWords.any { a.contains(it) }) return false
         return yesWords.any { a.contains(it) }
     }
+
+    /** AI ছাড়াই সঙ্গে সঙ্গে হয়ে যায় এমন ছোট কমান্ড */
+    enum class Local { SCROLL_UP, SCROLL_DOWN, BACK, HOME, LOCK, RECENTS, NOTIFICATIONS, SCREENSHOT, VOL_UP, VOL_DOWN, TORCH_ON, TORCH_OFF }
+
+    private val upWords = setOf("আপ", "up", "উপরে", "ওপরে", "উপর", "ওপর", "উঠো", "ওঠো", "উঠাও")
+    private val downWords = setOf("ডাউন", "down", "নিচে", "নীচে", "নিচ", "নামো", "নামাও", "নেমে")
+    private val offWords = setOf("অফ", "off", "বন্ধ")
+    private val onWords = setOf("জ্বালাও", "জ্বালা", "জ্বালান", "চালু", "অন", "on", "জালাও")
+    private val offTorch = setOf("নেভাও", "নিভাও", "নেভান", "বন্ধ", "অফ", "off")
+
+    /** ৫ শব্দের বেশি হলে এটি সাধারণ কাজ, তাই null (AI-র কাছে যাবে) */
+    fun local(said: String): Local? {
+        val w = words(said)
+        if (w.isEmpty() || w.size > 5) return null
+        fun has(vararg t: String) = w.any { it in t }
+
+        if (has("ভলিউম", "volume", "ভোলিউম", "সাউন্ড")) {
+            if (has("বাড়াও", "বাড়ান", "বাড়া", "বেশি", "আপ", "up")) return Local.VOL_UP
+            if (has("কমাও", "কমান", "কম", "ডাউন", "down")) return Local.VOL_DOWN
+        }
+        if (has("স্ক্রিনশট", "screenshot", "স্ক্রীনশট")) return Local.SCREENSHOT
+        if (has("টর্চ", "torch", "flashlight", "ফ্ল্যাশলাইট", "ফ্ল্যাশ")) {
+            if (w.any { it in offTorch }) return Local.TORCH_OFF
+            if (w.any { it in onWords }) return Local.TORCH_ON
+        }
+        if (has("নোটিফিকেশন", "notification", "notifications")) return Local.NOTIFICATIONS
+        if (has("রিসেন্ট", "recent", "recents", "রিসেন্টস")) return Local.RECENTS
+        if (has("লক", "lock") || (has("স্ক্রিন", "screen") && w.any { it in offWords })) return Local.LOCK
+        if (has("হোম", "হোমে", "home")) return Local.HOME
+        if (has("পেছনে", "পিছনে", "ব্যাক", "back")) return Local.BACK
+        val up = w.any { it in upWords }
+        val down = w.any { it in downWords }
+        if (up && !down) return Local.SCROLL_UP
+        if (down && !up) return Local.SCROLL_DOWN
+        return null
+    }
+
+    fun isStop(said: String): Boolean {
+        val w = words(said)
+        return w.size <= 2 && w.any { it in setOf("থামো", "থামাও", "থামুন", "স্টপ", "stop", "বাতিল", "cancel") }
+    }
 }
