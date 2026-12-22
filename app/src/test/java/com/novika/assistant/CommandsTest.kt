@@ -72,4 +72,38 @@ class CommandsTest {
         assertTrue(Commands.isStop("থামো"))
         assertFalse(Commands.isStop("ইউটিউব খোলো"))
     }
+
+    @Test fun wakeWord() {
+        assertEquals("স্ক্রল ডাউন", Commands.stripWake("নোভিকা স্ক্রল ডাউন"))
+        assertEquals("স্ক্রল ডাউন", Commands.stripWake("হেই নোভিকা, স্ক্রল ডাউন"))
+        assertEquals("", Commands.stripWake("নোভিকা"))
+        assertNull(Commands.stripWake("স্ক্রল ডাউন"))
+        assertNull(Commands.stripWake("আমি আজ বাজারে গিয়েছিলাম নোভিকা"))
+    }
+
+    @Test fun exactOpen() {
+        assertEquals("com.google.android.youtube", Commands.openExact("ইউটিউব খোলো", apps)?.packageName)
+        assertEquals("com.google.android.youtube", Commands.openExact("ইউটিউবটা খোলো", apps)?.packageName)
+        assertNull(Commands.openExact("হোয়াটসঅ্যাপ খুলে রাহিমকে লেখো", apps))
+    }
+
+    @Test fun timer() {
+        assertEquals(300, Commands.timerSeconds("৫ মিনিটের টাইমার"))
+        assertEquals(600, Commands.timerSeconds("দশ মিনিটের টাইমার সেট করো"))
+        assertEquals(3600, Commands.timerSeconds("১ ঘণ্টার টাইমার"))
+        assertNull(Commands.timerSeconds("টাইমার"))
+    }
+
+    @Test fun clickTarget() {
+        assertEquals("সেন্ড", Commands.clickTarget("সেন্ড চাপো"))
+        assertEquals("ইউটিউব", Commands.clickTarget("ক্লিক করো ইউটিউব"))
+        assertNull(Commands.clickTarget("ইউটিউব খোলো"))
+    }
+
+    @Test fun infoCommands() {
+        assertEquals(Commands.Local.TIME, Commands.local("কয়টা বাজে"))
+        assertEquals(Commands.Local.BATTERY, Commands.local("ব্যাটারি কত"))
+        assertEquals(Commands.Local.WIFI, Commands.local("ওয়াইফাই"))
+        assertEquals(Commands.Local.SCROLL_TOP, Commands.local("একদম টপে যাও"))
+    }
 }

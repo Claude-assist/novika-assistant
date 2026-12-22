@@ -164,7 +164,39 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(14), 0, 0)
         }
         setup.addView(sw)
+        val always = Switch(this).apply {
+            text = "সবসময় শোনা — “নোভিকা …” বললেই সাড়া দেয়"
+            setTextColor(TEXT)
+            isChecked = prefs.getBoolean("always", true)
+            setOnCheckedChangeListener { _, on ->
+                prefs.edit().putBoolean("always", on).apply()
+                NovikaService.instance?.refreshAuto()
+            }
+            setPadding(0, dp(14), 0, 0)
+        }
+        setup.addView(always)
+        setup.addView(label("উদাহরণ: “নোভিকা, স্ক্রল ডাউন” — একবার ডাকার পর ১০ সেকেন্ড আর ডাকতে হয় না। সবসময় শোনায় ব্যাটারি কিছুটা বেশি খরচ হয়।", 12f, MUTED)
+            .apply { setPadding(0, dp(6), 0, 0) })
         root.addView(setup)
+
+        val cmds = card()
+        cmds.addView(label("কী কী বলতে পারেন", 18f, bold = true))
+        cmds.addView(label(
+            "⚡ সঙ্গে সঙ্গে (AI ছাড়া, ফ্রি):\n" +
+            "• স্ক্রল আপ / ডাউন / একদম উপরে\n" +
+            "• পেছনে যাও · হোমে যাও · রিসেন্ট · নোটিফিকেশন · কুইক সেটিংস\n" +
+            "• ফোন লক করো · স্ক্রিনশট নাও · পাওয়ার মেনু\n" +
+            "• ভলিউম বাড়াও/কমাও · টর্চ জ্বালাও/নেভাও\n" +
+            "• কয়টা বাজে · আজ কত তারিখ · ব্যাটারি কত\n" +
+            "• ওয়াইফাই · ব্লুটুথ · সেটিংস\n" +
+            "• ৫ মিনিটের টাইমার\n" +
+            "• ইউটিউব খোলো (শুধু অ্যাপের নাম থাকলে)\n" +
+            "• “সেন্ড চাপো” — স্ক্রিনের লেখা দেখে চাপে\n\n" +
+            "🤖 AI লাগে (প্রোভাইডার দরকার):\n" +
+            "• হোয়াটসঅ্যাপে রাহিমকে লেখো আমি আসছি\n" +
+            "• ইউটিউবে বাংলা গান সার্চ করো\n" +
+            "• ফেসবুকে এই ছবির নিচে কমেন্ট লেখো…", 13f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+        root.addView(cmds)
 
         // প্রোভাইডার কার্ড
         val prov = card()
@@ -189,6 +221,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         super.onResume()
         refreshChips()
         refreshProviders()
+        NovikaService.instance?.autoHold(false)
+        NovikaService.instance?.refreshAuto()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        NovikaService.instance?.refreshAuto()
     }
 
     private fun refreshChips() {
@@ -318,6 +357,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun listen() {
         tts.stop()
+        NovikaService.instance?.autoHold(true)
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
@@ -333,6 +373,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        NovikaService.instance?.autoHold(false)
         if (requestCode != SPEECH || resultCode != RESULT_OK) return
         val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
         heard.text = "আপনি বললেন: $said"

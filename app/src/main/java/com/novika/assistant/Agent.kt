@@ -201,10 +201,7 @@ class Agent(
     private companion object {
         const val MAX_STEPS = 25
 
-        val RISKY = Regex(
-            "(?i)(send|post|publish|share|pay|purchase|buy|confirm|delete|submit|reply|tweet|" +
-                "পাঠা|সেন্ড|পোস্ট|শেয়ার|পাবলিশ|কিনু|পেমেন্ট|ডিলিট|মুছ|সাবমিট|নিশ্চিত)"
-        )
+        val RISKY = Commands.RISKY
         val SEARCHY = Regex("(?i)(search|find|খুঁজ|সার্চ)")
 
         val SYSTEM_ACTIONS = mapOf(
