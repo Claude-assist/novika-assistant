@@ -103,7 +103,34 @@ class CommandsTest {
     @Test fun infoCommands() {
         assertEquals(Commands.Local.TIME, Commands.local("কয়টা বাজে"))
         assertEquals(Commands.Local.BATTERY, Commands.local("ব্যাটারি কত"))
-        assertEquals(Commands.Local.WIFI, Commands.local("ওয়াইফাই"))
         assertEquals(Commands.Local.SCROLL_TOP, Commands.local("একদম টপে যাও"))
+    }
+
+    @Test fun tiles() {
+        assertEquals("wifi" to false, Commands.quickTile("ওয়াইফাই বন্ধ করো")?.let { it.first.key to it.second })
+        assertEquals("dnd" to true, Commands.quickTile("ডিস্টার্ব চালু করো")?.let { it.first.key to it.second })
+        assertEquals("airplane" to true, Commands.quickTile("এয়ারপ্লেন মোড অন")?.let { it.first.key to it.second })
+        assertEquals("saver" to true, Commands.quickTile("ব্যাটারি সেভার চালু")?.let { it.first.key to it.second })
+        assertEquals("eye" to false, Commands.quickTile("আই কেয়ার অফ")?.let { it.first.key to it.second })
+        assertEquals("data" to true, Commands.quickTile("ফোনে ডেটা চালু করো")?.let { it.first.key to it.second })
+        assertEquals("wifi" to null, Commands.quickTile("ওয়াইফাই")?.let { it.first.key to it.second })
+        assertNull(Commands.quickTile("ইউটিউব খোলো"))
+        assertNull(Commands.quickTile("হোয়াটসঅ্যাপে রাহিমকে লেখো আমি ওয়াইফাই পাচ্ছি না"))
+    }
+
+    @Test fun fuzzyWake() {
+        assertEquals("স্ক্রল আপ", Commands.stripWake("নভিকা স্ক্রল আপ"))
+        assertEquals("scroll up", Commands.stripWake("hey novika scroll up"))
+        assertEquals("", Commands.stripWake("হে নোভিকা"))
+        assertEquals("ডাউন", Commands.stripWake("নোবিকা ডাউন"))
+        assertEquals("ডাউন", Commands.stripWake("হেনোভিকা ডাউন"))
+        assertNull(Commands.stripWake("আমি বাজারে যাচ্ছি"))
+    }
+
+    @Test fun riskSplit() {
+        assertTrue(Commands.RISKY_SOFT.containsMatchIn("Send"))
+        assertTrue(Commands.RISKY_SOFT.containsMatchIn("পোস্ট"))
+        assertTrue(Commands.RISKY_HARD.containsMatchIn("Pay now"))
+        assertFalse(Commands.RISKY_HARD.containsMatchIn("Send"))
     }
 }

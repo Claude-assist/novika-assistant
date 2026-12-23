@@ -177,6 +177,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setup.addView(always)
         setup.addView(label("উদাহরণ: “নোভিকা, স্ক্রল ডাউন” — একবার ডাকার পর ১০ সেকেন্ড আর ডাকতে হয় না। সবসময় শোনায় ব্যাটারি কিছুটা বেশি খরচ হয়।", 12f, MUTED)
             .apply { setPadding(0, dp(6), 0, 0) })
+        val ask = Switch(this).apply {
+            text = "পাঠানো/পোস্টের আগে জিজ্ঞেস করো"
+            setTextColor(TEXT)
+            isChecked = prefs.getBoolean("askBeforeSend", false)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("askBeforeSend", on).apply() }
+            setPadding(0, dp(14), 0, 0)
+        }
+        setup.addView(ask)
+        setup.addView(label("বন্ধ থাকলে: নোভিকা পাঠানোর আগে ৩ সেকেন্ড দেখায়, “থামো” বললে থামে — স্ক্রিনে চাপতে হয় না। চালু থাকলে জিজ্ঞেস করে, আপনি “হ্যাঁ” বা “না” বললেই হয়। টাকা-পয়সা বা ডিলিটের আগে সবসময় জিজ্ঞেস করে।", 12f, MUTED)
+            .apply { setPadding(0, dp(6), 0, 0) })
         root.addView(setup)
 
         val cmds = card()
@@ -188,7 +198,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "• ফোন লক করো · স্ক্রিনশট নাও · পাওয়ার মেনু\n" +
             "• ভলিউম বাড়াও/কমাও · টর্চ জ্বালাও/নেভাও\n" +
             "• কয়টা বাজে · আজ কত তারিখ · ব্যাটারি কত\n" +
-            "• ওয়াইফাই · ব্লুটুথ · সেটিংস\n" +
+            "• ওয়াইফাই / ডেটা / ডিস্টার্ব / এয়ারপ্লেন / আই কেয়ার / এক্সট্রা ডিম / ব্যাটারি সেভার / হটস্পট / ব্লুটুথ / লোকেশন / অটো রোটেট / ডার্ক মোড — “… চালু করো” বা “… বন্ধ করো”\n" +
+            "• সেটিংস খোলো\n" +
             "• ৫ মিনিটের টাইমার\n" +
             "• ইউটিউব খোলো (শুধু অ্যাপের নাম থাকলে)\n" +
             "• “সেন্ড চাপো” — স্ক্রিনের লেখা দেখে চাপে\n\n" +

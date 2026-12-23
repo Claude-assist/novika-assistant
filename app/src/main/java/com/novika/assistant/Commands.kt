@@ -77,12 +77,19 @@ object Commands {
     enum class Local {
         SCROLL_UP, SCROLL_DOWN, SCROLL_TOP, BACK, HOME, LOCK, RECENTS, NOTIFICATIONS, SCREENSHOT,
         VOL_UP, VOL_DOWN, TORCH_ON, TORCH_OFF,
-        TIME, DATE, BATTERY, WIFI, BLUETOOTH, SETTINGS, QUICK_SETTINGS, POWER_MENU
+        TIME, DATE, BATTERY, SETTINGS, QUICK_SETTINGS, POWER_MENU
     }
 
-    val RISKY = Regex(
-        "(?i)(send|post|publish|share|pay|purchase|buy|confirm|delete|submit|reply|tweet|" +
-            "পাঠা|সেন্ড|পোস্ট|শেয়ার|পাবলিশ|কিনু|পেমেন্ট|ডিলিট|মুছ|সাবমিট|নিশ্চিত)"
+    /** টাকা/ডিলিট — সবসময় জিজ্ঞেস করা হয় */
+    val RISKY_HARD = Regex(
+        "(?i)(pay|purchase|buy|confirm|delete|remove account|" +
+            "কিনু|পেমেন্ট|ডিলিট|মুছ|নিশ্চিত)"
+    )
+
+    /** পাঠানো/পোস্ট — সেটিংস অনুযায়ী জিজ্ঞেস করে অথবা ৩ সেকেন্ড দেখিয়ে করে */
+    val RISKY_SOFT = Regex(
+        "(?i)(send|post|publish|share|reply|submit|tweet|" +
+            "পাঠা|সেন্ড|পোস্ট|শেয়ার|পাবলিশ|সাবমিট)"
     )
 
     private val upWords = setOf("আপ", "up", "উপরে", "ওপরে", "উপর", "ওপর", "উঠো", "ওঠো", "উঠাও")
@@ -109,8 +116,6 @@ object Commands {
         if (has("কয়টা", "কটা", "সময়", "টাইম", "time")) return Local.TIME
         if (has("তারিখ", "date", "ডেট")) return Local.DATE
         if (has("ব্যাটারি", "battery", "চার্জ")) return Local.BATTERY
-        if (has("ওয়াইফাই", "wifi", "ওয়াই-ফাই", "ইন্টারনেট")) return Local.WIFI
-        if (has("ব্লুটুথ", "bluetooth")) return Local.BLUETOOTH
         if (has("কুইক", "quick") && has("সেটিংস", "settings")) return Local.QUICK_SETTINGS
         if (has("পাওয়ার", "power") && has("মেনু", "menu")) return Local.POWER_MENU
         if (has("সেটিংস", "settings")) return Local.SETTINGS
@@ -134,16 +139,86 @@ object Commands {
 
     // ---------------- ওয়েক ওয়ার্ড ----------------
 
+    private val wakeTargets = listOf("নোভিকা", "novika")
     private val wakePrefixes = listOf("নোভিক", "নভিক", "নোবিক", "novik", "nobhik", "novek")
-    private val wakeFillers = setOf("হেই", "হে", "হাই", "ওকে", "ওই", "এই", "hey", "hi", "ok", "okay", "অ্যাই")
+    private val wakeFillers = setOf("হেই", "হে", "হাই", "ওকে", "ওই", "এই", "hey", "hi", "ok", "okay", "অ্যাই", "হেয়", "হেহ")
 
-    /** "নোভিকা …" দিয়ে শুরু না হলে null; হলে বাকি অংশ (খালি হতে পারে) */
+    private fun lev(a: String, b: String): Int {
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]; d[0] = i
+            for (j in 1..b.length) {
+                val tmp = d[j]
+                d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+                prev = tmp
+            }
+        }
+        return d[b.length]
+    }
+
+    private fun isWakeToken(t: String): Boolean {
+        if (t.length < 4) return false
+        return wakePrefixes.any { t.startsWith(it) } || wakeTargets.any { lev(t, it) <= 1 }
+    }
+
+    /** "নোভিকা …" বা কাছাকাছি উচ্চারণে শুরু না হলে null; হলে বাকি অংশ (খালি হতে পারে) */
     fun stripWake(said: String): String? {
         val w = words(said)
-        val idx = w.take(3).indexOfFirst { t -> wakePrefixes.any { t.startsWith(it) } }
-        if (idx < 0) return null
-        if (w.take(idx).any { it !in wakeFillers }) return null
-        return w.drop(idx + 1).joinToString(" ")
+        for (idx in 0 until minOf(3, w.size)) {
+            val t = w[idx]
+            // "হেনোভিকা" / "heynovika" একসাথে লেখা হলে
+            val glued = listOf("হেই", "হে", "hey").firstOrNull { t.startsWith(it) && isWakeToken(t.removePrefix(it)) }
+            if (isWakeToken(t) || glued != null) {
+                if (w.take(idx).any { it !in wakeFillers }) return null
+                return w.drop(idx + 1).joinToString(" ")
+            }
+        }
+        return null
+    }
+
+    // ---------------- কুইক সেটিংস টাইল (ওয়াইফাই, ডেটা, DND…) ----------------
+
+    class Tile(val key: String, val bn: String, val keywords: List<String>, val screen: List<String>)
+
+    val TILES = listOf(
+        Tile("wifi", "ওয়াইফাই", listOf("ওয়াইফাই", "ওয়াই-ফাই", "wifi", "wi-fi"), listOf("wi-fi", "wifi", "wlan")),
+        Tile("data", "মোবাইল ডেটা", listOf("মোবাইলডেটা", "ডেটা", "ডাটা", "ইন্টারনেট", "mobiledata", "cellular"),
+            listOf("mobile data", "cellular data", "data", "cellular", "internet")),
+        Tile("dnd", "ডু নট ডিস্টার্ব", listOf("ডিস্টার্ব", "ডিসটার্ব", "ডিএনডি", "dnd", "donotdisturb"), listOf("do not disturb", "dnd")),
+        Tile("airplane", "এয়ারপ্লেন মোড", listOf("এয়ারপ্লেন", "এরোপ্লেন", "প্লেনমোড", "ফ্লাইটমোড", "airplane", "flightmode"),
+            listOf("airplane", "aeroplane", "flight")),
+        Tile("eye", "আই কেয়ার", listOf("আইকেয়ার", "আইকমফোর্ট", "আইপ্রোটেকশন", "eyecare", "eyecomfort", "নাইটলাইট", "রিডিংমোড"),
+            listOf("eye care", "eye comfort", "eye protection", "night light", "reading mode", "eye")),
+        Tile("dim", "এক্সট্রা ডিম", listOf("এক্সট্রাডিম", "extradim"), listOf("extra dim")),
+        Tile("saver", "ব্যাটারি সেভার", listOf("ব্যাটারিসেভার", "পাওয়ারসেভিং", "পাওয়ারসেভার", "batterysaver", "powersaving"),
+            listOf("battery saver", "power saving", "power saver", "super power saving")),
+        Tile("hotspot", "হটস্পট", listOf("হটস্পট", "hotspot"), listOf("hotspot", "tethering")),
+        Tile("bt", "ব্লুটুথ", listOf("ব্লুটুথ", "bluetooth"), listOf("bluetooth")),
+        Tile("rotate", "অটো রোটেট", listOf("অটোরোটেট", "রোটেশন", "autorotate", "rotate"),
+            listOf("auto-rotate", "auto rotate", "rotate", "portrait", "landscape")),
+        Tile("location", "লোকেশন", listOf("লোকেশন", "জিপিএস", "location", "gps"), listOf("location", "gps")),
+        Tile("nfc", "এনএফসি", listOf("এনএফসি", "nfc"), listOf("nfc")),
+        Tile("dark", "ডার্ক মোড", listOf("ডার্কমোড", "ডার্ক", "darkmode", "darktheme"), listOf("dark mode", "dark theme", "dark"))
+    )
+
+    private val tileOn = setOf("চালু", "অন", "on", "জ্বালাও", "এনাবল", "enable")
+    private val tileOff = setOf("বন্ধ", "অফ", "off", "নিভাও", "ডিজেবল", "disable")
+
+    /** (টাইল, true=চালু / false=বন্ধ / null=উল্টে দাও) */
+    fun quickTile(said: String): Pair<Tile, Boolean?>? {
+        val w = words(said)
+        if (w.isEmpty() || w.size > 6) return null
+        val s = squash(said)
+        var best: Tile? = null
+        var bestLen = 0
+        for (t in TILES) for (k in t.keywords) {
+            val kk = squash(k)
+            if (s.contains(kk) && kk.length > bestLen) { best = t; bestLen = kk.length }
+        }
+        val tile = best ?: return null
+        val on = w.any { it in tileOn }
+        val off = w.any { it in tileOff }
+        return tile to (if (on && !off) true else if (off && !on) false else null)
     }
 
     // ---------------- সরাসরি অ্যাপ খোলা ----------------

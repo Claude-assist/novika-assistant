@@ -97,6 +97,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     @Volatile var current: Agent? = null
+    @Volatile private var stopCounter = 0
+    @Volatile private var previewing = false
     @Volatile private var pendingAsk: CountDownLatch? = null
     @Volatile private var pendingAnswer: AtomicReference<String>? = null
 
@@ -149,11 +151,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     /** ভাসমান বাটন, সবসময়-শোনা বা অ্যাপ থেকে আসা যেকোনো কথা। ছোট কমান্ডে AI লাগে না। */
     fun handleCommand(text: String) {
         showBox("“$text”")
+        val tile = Commands.quickTile(text)
         val local = Commands.local(text)
         val timer = Commands.timerSeconds(text)
         val click = Commands.clickTarget(text)
         when {
             Commands.isStop(text) -> stopTask()
+            tile != null -> runTile(tile.first, tile.second)
             local != null -> if (perform(local)) hideLater(1500) else flash("এই ফোনে এটা করা গেল না")
             timer != null -> {
                 if (setTimer(timer)) { flash("টাইমার সেট করলাম"); speak("টাইমার সেট করলাম") }
@@ -178,7 +182,30 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess
 
-    /** "সেন্ড চাপো" — স্ক্রিনের লেখা মিলিয়ে AI ছাড়াই চাপে (ঝুঁকির বাটনে আগে জিজ্ঞেস করে) */
+    /**
+     * ঝুঁকির বাটনের আগে:
+     *  • টাকা/ডিলিট → সবসময় জিজ্ঞেস (হ্যাঁ/না বললেই হয়, স্ক্রিনে চাপতে হয় না)
+     *  • পাঠানো/পোস্ট → ডিফল্টে জিজ্ঞেস ছাড়াই ৩ সেকেন্ড দেখায় ("থামো" বললে থামে); সেটিংসে চাইলে জিজ্ঞেস করবে
+     */
+    fun allowAction(label: String): Boolean {
+        val hard = Commands.RISKY_HARD.containsMatchIn(label)
+        val soft = !hard && Commands.RISKY_SOFT.containsMatchIn(label)
+        if (!hard && !soft) return true
+        val typed = focusedText()
+        val what = if (typed.isNotBlank()) "“${typed.take(100)}” — “$label”" else "“$label”"
+        if (soft && !prefs().getBoolean("askBeforeSend", false)) {
+            val mark = stopCounter
+            previewing = true
+            status("পাঠাচ্ছি: $what\nথামাতে বলুন “থামো”")
+            var left = 30
+            while (left-- > 0 && stopCounter == mark) Thread.sleep(100)
+            previewing = false
+            return stopCounter == mark
+        }
+        return Commands.isYes(ask("$what চাপব? হ্যাঁ বা না বলুন"))
+    }
+
+    /** "সেন্ড চাপো" — স্ক্রিনের লেখা মিলিয়ে AI ছাড়াই চাপে */
     private fun clickByLabel(target: String) {
         Thread {
             val s = readScreen()
@@ -189,12 +216,102 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             val node = if (idx >= 0) s.node(idx) else null
             if (node == null) { flash("“$target” স্ক্রিনে খুঁজে পাইনি"); return@Thread }
             val label = s.label(idx)
-            if (Commands.RISKY.containsMatchIn(label)) {
-                val typed = focusedText()
-                val q = if (typed.isNotBlank()) "“${typed.take(120)}” — “$label” চাপব?" else "“$label” চাপব?"
-                if (!Commands.isYes(ask(q))) { flash("বাতিল করলাম"); return@Thread }
-            }
+            if (!allowAction(label)) { flash("বাতিল করলাম"); return@Thread }
             flash(if (tap(node)) "“$label” চাপলাম" else "চাপা গেল না")
+        }.start()
+    }
+
+    // ---------------- কুইক সেটিংস টাইল ----------------
+
+    private fun systemUiRoot(): AccessibilityNodeInfo? {
+        val a = rootInActiveWindow
+        if (a?.packageName?.toString()?.contains("systemui") == true) return a
+        return windows.firstOrNull { it.root?.packageName?.toString()?.contains("systemui") == true }?.root
+    }
+
+    private fun findTile(tile: Commands.Tile): AccessibilityNodeInfo? {
+        val root = systemUiRoot() ?: return null
+        var best: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        var bestLen = Int.MAX_VALUE
+        fun visit(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 30) return
+            val raw = ((n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "")).lowercase().trim()
+            val first = raw.split(",", "\n").first().trim()
+            if (n.isVisibleToUser && first.isNotEmpty() && first.length <= 30) {
+                for (syn in tile.screen) {
+                    val sc = if (first == syn) 3 else if (first.startsWith(syn)) 2 else if (first.contains(syn)) 1 else 0
+                    if (sc > bestScore || (sc == bestScore && sc > 0 && first.length < bestLen)) {
+                        best = n; bestScore = sc; bestLen = first.length
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) visit(n.getChild(i), d + 1)
+        }
+        visit(root, 0)
+        return best
+    }
+
+    private fun tileState(n: AccessibilityNodeInfo): Boolean? {
+        var cur: AccessibilityNodeInfo? = n
+        var d = 0
+        val offRe = Regex("(\\boff\\b|বন্ধ)")
+        val onRe = Regex("(\\bon\\b|চালু)")
+        while (cur != null && d < 4) {
+            val sd = if (Build.VERSION.SDK_INT >= 30) cur.stateDescription?.toString()?.lowercase() else null
+            val txt = listOfNotNull(sd, cur.contentDescription?.toString()?.lowercase()).joinToString(" ")
+            if (offRe.containsMatchIn(txt)) return false
+            if (onRe.containsMatchIn(txt)) return true
+            if (cur.isCheckable) return cur.isChecked
+            cur = cur.parent
+            d++
+        }
+        return null
+    }
+
+    private fun closeShade() {
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        Thread.sleep(450)
+        if (rootInActiveWindow?.packageName?.toString()?.contains("systemui") == true) performGlobalAction(GLOBAL_ACTION_BACK)
+    }
+
+    /** ওপরের ব্যানারের শর্টকাট (ওয়াইফাই, ডেটা, DND, এয়ারপ্লেন, আই কেয়ার…) AI ছাড়াই চালু/বন্ধ */
+    private fun runTile(tile: Commands.Tile, want: Boolean?) {
+        Thread {
+            val m = resources.displayMetrics
+            performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            Thread.sleep(1000)
+            var node: AccessibilityNodeInfo? = null
+            for (page in 0 until 4) {
+                node = findTile(tile)
+                if (node != null) break
+                swipePath(m.widthPixels * 0.85f, m.heightPixels * 0.30f, m.widthPixels * 0.15f, m.heightPixels * 0.30f, 300)
+                Thread.sleep(700)
+            }
+            if (node == null) {
+                closeShade()
+                if (Providers.active(this).isNotEmpty()) {
+                    val act = when (want) { true -> "চালু করো"; false -> "বন্ধ করো"; null -> "চাপো" }
+                    startTask("কুইক সেটিংস খুলে “${tile.bn}” টাইল $act")
+                } else flash("“${tile.bn}” শর্টকাট খুঁজে পাইনি")
+                return@Thread
+            }
+            val before = tileState(node)
+            if (want != null && before == want) {
+                closeShade()
+                info("${tile.bn} আগে থেকেই ${if (want) "চালু" else "বন্ধ"}")
+                return@Thread
+            }
+            tap(node)
+            Thread.sleep(900)
+            val after = findTile(tile)?.let { tileState(it) }
+            closeShade()
+            val msg = when {
+                after != null && want != null && after != want -> "${tile.bn} ${if (want) "চালু" else "বন্ধ"} হয়নি, ফোনে একবার দেখুন"
+                after != null -> "${tile.bn} ${if (after) "চালু" else "বন্ধ"} করলাম"
+                else -> "${tile.bn} চাপলাম"
+            }
+            info(msg)
         }.start()
     }
 
@@ -215,6 +332,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun stopTask() {
+        stopCounter++
         current = null
         pendingAsk?.countDown()
         recognizer?.cancel()
@@ -584,8 +702,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 val p = (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 info("ব্যাটারি ${Commands.bn(p)} শতাংশ"); true
             }
-            Commands.Local.WIFI -> openSettings(Settings.Panel.ACTION_INTERNET_CONNECTIVITY, "ইন্টারনেট প্যানেল খুলছি, চালু/বন্ধ আপনি চাপুন")
-            Commands.Local.BLUETOOTH -> openSettings(Settings.ACTION_BLUETOOTH_SETTINGS, "ব্লুটুথ সেটিংস খুলছি")
             Commands.Local.SETTINGS -> openSettings(Settings.ACTION_SETTINGS, "সেটিংস খুলছি")
             Commands.Local.QUICK_SETTINGS -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
             Commands.Local.POWER_MENU -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
@@ -731,7 +847,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val ask = pendingAsk
         val ans = pendingAnswer
         if (ask != null && ans != null) { ans.set(text); ask.countDown(); return }
-        if (current != null && Commands.isStop(text)) { stopTask(); return }
+        if ((current != null || previewing) && Commands.isStop(text)) { stopTask(); return }
         val now = System.currentTimeMillis()
         val rest = Commands.stripWake(text) ?: (if (now < conversationUntil) text else null) ?: return
         conversationUntil = now + 10_000
