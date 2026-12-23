@@ -281,4 +281,22 @@ object Commands {
     }
 
     fun bn(n: Int): String = n.toString().map { if (it in '0'..'9') ('০' + (it - '0')) else it }.joinToString("")
+
+    /** কমান্ডের শুরুর দিকে কোনো অ্যাপের নাম থাকলে সেটি (AI-র আগেই স্থানীয়ভাবে খুলে দিতে) */
+    fun leadingApp(said: String, installed: List<App>): App? {
+        val w = words(said).take(4)
+        for (tok in w) {
+            if (tok.length < 3) continue
+            for ((alias, packages) in aliases) {
+                if (tok.startsWith(squash(alias))) {
+                    for (p in packages) installed.firstOrNull { it.packageName == p }?.let { return it }
+                }
+            }
+            installed.firstOrNull {
+                val l = squash(it.label)
+                l.length >= 4 && (tok == l || tok.startsWith(l))
+            }?.let { return it }
+        }
+        return null
+    }
 }

@@ -13,7 +13,10 @@ import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.AudioPlaybackConfiguration
+import android.os.SystemClock
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -57,6 +60,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     companion object {
+        @Volatile var autoStatus = "বন্ধ"
+        @Volatile var lastHeard = ""
         @Volatile var instance: NovikaService? = null
 
         // টাকা-পয়সার অ্যাপে নোভিকা কিছু পড়বে বা চাপবে না
@@ -89,6 +94,19 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var autoRecognizer: SpeechRecognizer? = null
     @Volatile private var autoRunning = false
     private var conversationUntil = 0L
+    private val mutedByUs = HashSet<Int>()
+    private var mediaActive = false
+    private var quickFails = 0
+    private var lastStart = 0L
+    private val playbackCb = object : AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
+            mediaActive = configs.orEmpty().any {
+                val u = it.audioAttributes.usage
+                u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME || u == AudioAttributes.USAGE_UNKNOWN
+            }
+            applyMute()
+        }
+    }
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             screenOn = i.action == Intent.ACTION_SCREEN_ON
@@ -111,6 +129,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(screenReceiver, f)
+        runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).registerAudioPlaybackCallback(playbackCb, main) }
         main.post { buildOverlay(); refreshBubble(); refreshAuto() }
     }
 
@@ -122,6 +141,9 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         current = null
         pendingAsk?.countDown()
         runCatching { unregisterReceiver(screenReceiver) }
+        runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioPlaybackCallback(playbackCb) }
+        autoOnPref = false
+        applyMute()
         main.post {
             autoOnPref = false
             autoRecognizer?.destroy()
@@ -322,7 +344,10 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         }
         current = null
         pendingAsk?.countDown()
-        val agent = Agent(this, task)
+        // অ্যাপের নাম কমান্ডে থাকলে AI-কে জিজ্ঞেস না করেই আগে খুলে দিই (একটি অনুরোধ বাঁচে)
+        val pre = Commands.leadingApp(task, installedApps())?.takeIf { !isBlocked(it.packageName) }
+        val opened = if (pre != null && launch(pre.packageName)) pre.label else null
+        val agent = Agent(this, task, opened)
         current = agent
         main.post {
             showBox("কাজ শুরু করছি…")
@@ -548,6 +573,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragged) prefs().edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
+                    else if (e.eventTime - e.downTime > 700) toggleAlways()
                     else onBubbleTap()
                     true
                 }
@@ -557,6 +583,14 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         v.visibility = View.GONE
         wm.addView(v, lp)
         bubble = v
+    }
+
+    /** বাটন ১ সেকেন্ড চেপে ধরলে "সবসময় শোনা" চালু/বন্ধ */
+    private fun toggleAlways() {
+        val now = !prefs().getBoolean("always", true)
+        prefs().edit().putBoolean("always", now).apply()
+        refreshAuto()
+        flash(if (now) "সবসময় শোনা চালু" else "সবসময় শোনা বন্ধ")
     }
 
     /** সেটিংসে চালু/বন্ধ বদলালে ডাকা হয় */
@@ -785,31 +819,59 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             autoRecognizer = null
             autoRunning = false
         }
+        if (!autoOnPref) autoStatus = "বন্ধ"
+        applyMute()
     }
 
     private fun scheduleAuto(ms: Long) { main.postDelayed({ autoStart() }, ms) }
 
-    private fun muteBeep() {
+    /**
+     * Google-এর "টং" শব্দ থামাতে: সবসময় শোনার সময় (এবং কোনো মিডিয়া না চললে) মিউজিক ও সিস্টেম স্ট্রিম মিউট রাখি।
+     * ভিডিও/গান শুরু হলে বা নোভিকা কথা বললে সঙ্গে সঙ্গে আনমিউট হয়।
+     */
+    private fun applyMute() {
         runCatching {
             val am = getSystemService(AUDIO_SERVICE) as AudioManager
-            if (!am.isMusicActive && !am.isStreamMute(AudioManager.STREAM_MUSIC)) {
-                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
-                main.postDelayed({
-                    runCatching { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }
-                }, 900)
+            val want = autoWanted() && !mediaActive && !ttsPause
+            for (st in listOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM)) {
+                if (want && st !in mutedByUs && !am.isStreamMute(st)) {
+                    if (runCatching { am.adjustStreamVolume(st, AudioManager.ADJUST_MUTE, 0) }.isSuccess) mutedByUs.add(st)
+                } else if (!want && st in mutedByUs) {
+                    runCatching { am.adjustStreamVolume(st, AudioManager.ADJUST_UNMUTE, 0) }
+                    mutedByUs.remove(st)
+                }
             }
         }
     }
 
+    private fun errName(e: Int) = when (e) {
+        1 -> "নেটওয়ার্ক টাইমআউট"; 2 -> "নেটওয়ার্ক সমস্যা"; 3 -> "অডিও সমস্যা"; 4 -> "সার্ভার সমস্যা"
+        5 -> "ক্লায়েন্ট"; 6 -> "কথা শোনা যায়নি"; 7 -> "বোঝা যায়নি"; 8 -> "সার্ভিস ব্যস্ত"
+        9 -> "মাইকের অনুমতি নেই"; 10 -> "অনুরোধ বেশি"; 11 -> "সার্ভিস বন্ধ"; 12 -> "ভাষা সমর্থিত নয়"
+        13 -> "ভাষা প্যাক নেই"; else -> "অজানা"
+    }
+
+    private fun stopAlways(reason: String) {
+        autoOnPref = false
+        prefs().edit().putBoolean("always", false).apply()
+        autoStatus = reason
+        syncAuto()
+        flash(reason)
+    }
+
     private fun autoStart() {
         if (!autoWanted() || autoRunning) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            stopAlways("কথা শোনার সার্ভিস নেই। Google অ্যাপ ও Speech Services আপডেট করুন।")
+            return
+        }
         runCatching { autoRecognizer?.destroy() }
         val r = SpeechRecognizer.createSpeechRecognizer(this)
         autoRecognizer = r
         autoRunning = true
+        lastStart = SystemClock.elapsedRealtime()
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onReadyForSpeech(params: Bundle?) { autoStatus = "শুনছি…" }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
@@ -818,28 +880,40 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             override fun onEvent(eventType: Int, params: Bundle?) {}
             override fun onError(error: Int) {
                 autoRunning = false
-                when (error) {
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                        autoOnPref = false
-                        flash("মাইকের অনুমতি নেই, সবসময় শোনা বন্ধ")
+                val quick = SystemClock.elapsedRealtime() - lastStart < 900
+                autoStatus = "ত্রুটি $error: ${errName(error)}"
+                when {
+                    error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        stopAlways("মাইকের অনুমতি নেই, সবসময় শোনা বন্ধ। Settings → Apps → নোভিকা → Permissions")
+                    error == 12 || error == 13 ->
+                        stopAlways("বাংলা ভাষার সমর্থন/প্যাক নেই। Google অ্যাপ → সেটিংস → ভয়েস → ভাষা থেকে বাংলা নামান। সবসময় শোনা বন্ধ করলাম।")
+                    (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) && !quick -> {
+                        quickFails = 0
+                        scheduleAuto(250)
                     }
-                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_CLIENT -> scheduleAuto(1500)
-                    else -> scheduleAuto(300)
+                    else -> {
+                        quickFails++
+                        if (quickFails >= 6) stopAlways("সবসময় শোনা বারবার ব্যর্থ হচ্ছে (ত্রুটি $error: ${errName(error)}), তাই বন্ধ করলাম।")
+                        else scheduleAuto(minOf(1000L shl quickFails, 20_000L))
+                    }
                 }
             }
             override fun onResults(results: Bundle?) {
                 autoRunning = false
+                quickFails = 0
                 val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!t.isNullOrBlank()) processAuto(t)
-                scheduleAuto(300)
+                if (!t.isNullOrBlank()) {
+                    lastHeard = t
+                    autoStatus = "শুনেছে: $t"
+                    processAuto(t)
+                }
+                scheduleAuto(250)
             }
         })
-        muteBeep()
         r.startListening(
             Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-                .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         )
     }
 

@@ -133,4 +133,10 @@ class CommandsTest {
         assertTrue(Commands.RISKY_HARD.containsMatchIn("Pay now"))
         assertFalse(Commands.RISKY_HARD.containsMatchIn("Send"))
     }
+
+    @Test fun leadingApp() {
+        assertEquals("com.whatsapp", Commands.leadingApp("হোয়াটসঅ্যাপ খুলে রাহিমকে লেখো আমি আসছি", apps)?.packageName)
+        assertEquals("com.google.android.youtube", Commands.leadingApp("ইউটিউবে গান সার্চ করো", apps)?.packageName)
+        assertNull(Commands.leadingApp("রাহিমকে লেখো আমি আসছি", apps))
+    }
 }

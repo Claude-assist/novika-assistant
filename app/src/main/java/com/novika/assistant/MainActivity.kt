@@ -47,6 +47,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var typed: EditText
     private lateinit var statusChips: LinearLayout
     private lateinit var providerList: LinearLayout
+    private lateinit var autoInfo: TextView
+    private lateinit var alwaysSwitch: Switch
 
     private val prefs get() = getSharedPreferences("novika", MODE_PRIVATE)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -165,6 +167,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         setup.addView(sw)
         val always = Switch(this).apply {
+            alwaysSwitch = this
             text = "সবসময় শোনা — “নোভিকা …” বললেই সাড়া দেয়"
             setTextColor(TEXT)
             isChecked = prefs.getBoolean("always", true)
@@ -175,6 +178,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(14), 0, 0)
         }
         setup.addView(always)
+        autoInfo = label("", 12f, MUTED).apply { setPadding(0, dp(6), 0, 0) }
+        setup.addView(autoInfo)
         setup.addView(label("উদাহরণ: “নোভিকা, স্ক্রল ডাউন” — একবার ডাকার পর ১০ সেকেন্ড আর ডাকতে হয় না। সবসময় শোনায় ব্যাটারি কিছুটা বেশি খরচ হয়।", 12f, MUTED)
             .apply { setPadding(0, dp(6), 0, 0) })
         val ask = Switch(this).apply {
@@ -234,6 +239,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshProviders()
         NovikaService.instance?.autoHold(false)
         NovikaService.instance?.refreshAuto()
+        alwaysSwitch.isChecked = prefs.getBoolean("always", true)
+        refreshAutoInfo()
+    }
+
+    private fun refreshAutoInfo() {
+        val heard = NovikaService.lastHeard
+        autoInfo.text = "সবসময় শোনা: ${NovikaService.autoStatus}" +
+            (if (heard.isNotBlank()) "\nশেষ যা শুনেছে: “$heard”" else "") +
+            "\n(ভাসমান 🎤 বাটন ১ সেকেন্ড চেপে ধরলে এটি চালু/বন্ধ হয়)"
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -267,7 +281,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
             val state = if (!p.enabled) "বন্ধ" else if (p.key.isBlank()) "key নেই" else "চালু"
             row.addView(label("${i + 1}. ${p.name}  ·  $state", 16f, bold = true))
-            row.addView(label(p.model, 12f, MUTED))
+            row.addView(label("${p.model}  ·  আজ ${Providers.usageToday(this, p.id)}টি অনুরোধ", 12f, MUTED))
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             actions.addView(chip(if (p.enabled) "বন্ধ করুন" else "চালু করুন", 0xFF2A3354.toInt()) {
                 save(list.also { it[i] = p.copy(enabled = !p.enabled) })

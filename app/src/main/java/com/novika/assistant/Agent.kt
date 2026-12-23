@@ -7,7 +7,8 @@ import java.io.IOException
 /** মডেল ভাবে → একটি কাজ করে → নতুন স্ক্রিন দেখে → আবার ভাবে… (এক প্রোভাইডার ব্যর্থ হলে পরেরটিতে চলে যায়) */
 class Agent(
     private val svc: NovikaService,
-    private val task: String
+    private val task: String,
+    private val preOpened: String? = null
 ) {
     private class Res(val text: String, val done: Boolean = false)
     private class Cancelled : Exception()
@@ -36,7 +37,8 @@ class Agent(
     private fun decide(steps: List<Llm.Step>, firstScreen: String): Llm.Decision {
         val all = Providers.active(svc)
         if (all.isEmpty()) throw IllegalStateException("কোনো প্রোভাইডার চালু নেই। অ্যাপ খুলে একটি প্রোভাইডার ও key যোগ করুন।")
-        val userText = if (steps.isEmpty()) "কাজ: $task\n\nএখনকার স্ক্রিন:\n$firstScreen" else "কাজ: $task"
+        val note = if (preOpened != null) "\n(নোট: “$preOpened” অ্যাপ নোভিকা আগেই খুলে দিয়েছে; আবার open_app করবেন না।)" else ""
+        val userText = if (steps.isEmpty()) "কাজ: $task$note\n\nএখনকার স্ক্রিন:\n$firstScreen" else "কাজ: $task$note"
         val reasons = LinkedHashMap<String, String>()
 
         for (pass in 0 until 4) {
@@ -90,6 +92,7 @@ class Agent(
         var attempt = 0
         while (true) {
             try {
+                Providers.bump(svc, p.id)
                 return Llm.decide(p, SYSTEM, userText, steps, TOOLS)
             } catch (e: Llm.ApiError) {
                 if (e.code < 500 || attempt >= 1) throw e
@@ -105,6 +108,7 @@ class Agent(
 
     private fun loop() {
         val steps = ArrayList<Llm.Step>()
+        if (preOpened != null) Thread.sleep(1600)
         snap = svc.readScreen()
         val firstScreen = snap.text
 

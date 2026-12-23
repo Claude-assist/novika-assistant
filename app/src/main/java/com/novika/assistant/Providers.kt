@@ -64,4 +64,14 @@ object Providers {
 
     /** চালু ও key আছে, এমন প্রোভাইডার — তালিকার ক্রমই অগ্রাধিকার */
     fun active(c: Context): List<Provider> = load(c).filter { it.enabled && it.key.isNotBlank() }
+
+    private fun day() = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+
+    /** আজ এই প্রোভাইডারে কতগুলো অনুরোধ পাঠানো হয়েছে (ফ্রি লিমিট বোঝার জন্য) */
+    fun usageToday(c: Context, id: String): Int = prefs(c).getInt("use_${id}_${day()}", 0)
+
+    fun bump(c: Context, id: String) {
+        val k = "use_${id}_${day()}"
+        prefs(c).edit().putInt(k, prefs(c).getInt(k, 0) + 1).apply()
+    }
 }
