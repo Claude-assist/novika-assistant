@@ -21,6 +21,13 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
+import android.provider.ContactsContract
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -53,6 +60,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var qaQ: EditText
     private lateinit var qaA: EditText
     private var qaEditing = -1
+    private var draft = Macros.Macro(0L, "", "", emptyList())
+    private lateinit var meName: EditText
+    private lateinit var meTrig: EditText
+    private lateinit var meSteps: LinearLayout
+    private lateinit var macroList: LinearLayout
+    private lateinit var remList: LinearLayout
+    private lateinit var remText: EditText
+    private lateinit var remWhen: TextView
+    private var remAt = 0L
+    private var remDaily = false
     private lateinit var heard: TextView
     private lateinit var answer: TextView
     private lateinit var typed: EditText
@@ -211,6 +228,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setup.addView(ask)
         setup.addView(label("বন্ধ থাকলে: নোভিকা পাঠানোর আগে ৩ সেকেন্ড দেখায়, ⏹ চাপলে বা 🎤 চেপে “থামো” বললে থামে। চালু থাকলে জিজ্ঞেস করে, আপনি “হ্যাঁ” বা “না” বললেই হয়। টাকা-পয়সা বা ডিলিটের আগে সবসময় জিজ্ঞেস করে।", 12f, MUTED)
             .apply { setPadding(0, dp(6), 0, 0) })
+        setup.addView(seek("ভাসমান মাইকের স্বচ্ছতা", 20, 100, "balpha", 90, "%"))
+        setup.addView(seek("ভাসমান মাইকের সাইজ", 30, 70, "bsize", 44, "dp"))
         root.addView(setup)
         cards["setup"] = setup
 
@@ -233,6 +252,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         section("নেক্সট / প্রিভিয়াস", "• ফেসবুক, ইনস্টাগ্রাম, ইউটিউব (রিলস/শর্টস/ফিড)-এ “next” বা “নেক্সট” বললে ওপরে স্ক্রল হয়ে পরের কনটেন্ট আসে; “previous” বললে আগেরটায় ফেরে। স্ক্রিনে “Next” নামের বাটন থাকলে সেটাই চাপে।")
         section("Q&A ডাটাবেজ", "• ☰ মেনু → Q&A Database-এ প্রশ্ন ও উত্তর যোগ করুন। পরে একই প্রশ্ন (বা ≥৫০% শব্দ মিললে) জিজ্ঞেস করলে নোভিকা ভয়েসে উত্তর দেয়। যত খুশি রাখা যায়।")
         section("ক্লিক: বাংলা ↔ English", "• স্ক্রিনের লেখা English হলেও বাংলায় বলুন। আগে বাংলা/ধ্বনি মিলিয়ে দেখে; না মিললে কথাটি ইংরেজিতে অনুবাদ করে (ইন্টারনেট লাগে, শুধু ওই ছোট বাক্যটি Google Translate-এ যায়) আবার মেলায়; তারপরও না মিললে AI-কে দেয়।")
+        section("Actions (নিজের বানানো কমান্ড)", "• ☰ মেনু → Actions → ＋ নতুন Action। নাম ও ট্রিগার বাক্য লিখুন, তারপর ধাপ যোগ করুন: অ্যাপ খোলো · চ্যাট/কন্টাক্ট খোলো (লিস্ট থেকেও বাছা যায়) · বাটনে ক্লিক (Voice call, Video call, Send…) · স্ক্রল · অপেক্ষা · টাইপ · ভয়েসে বলো · সার্চ।\n• অথবা “● স্ক্রিন থেকে রেকর্ড” চেপে নিজে একবার কাজটা করুন — অ্যাপ খোলা, ক্লিক, স্ক্রল, টাইপ নোভিকা নিজে শিখে নেয়। ওপরের 💾 Save চাপলে ধাপগুলো ফিরে আসে, সম্পাদনা করে সেভ করুন।\n• উদাহরণ: ট্রিগার “আমার মাকে হোয়াটসঅ্যাপে অডিও কল দাও” → ধাপ ১ চ্যাট খোলো (WhatsApp, মা) → ধাপ ২ ক্লিক “Voice call”।\n• পরে ট্রিগারের ≥৫০% শব্দ বললেই চলবে। ⏹ চাপলে মাঝপথে থামে।")
+        section("Reminders", "• ☰ মেনু → Reminders: লেখা + তারিখ/সময় বাছুন (চাইলে প্রতিদিন)। সময় হলে শব্দ করে ৩ বার ভয়েসে পড়ে শোনায়। ফোন রিস্টার্ট হলেও থাকে।")
+        section("ভাসমান মাইক", "• Setup-এ স্লাইডার দিয়ে মাইক আইকনের স্বচ্ছতা ও সাইজ বদলান। টেনে সরানো যায়।")
         section("AI লাগে (জটিল কাজ)", "যা ওপরের কোনো নিয়মে মেলে না — যেমন “ফেসবুকে এই কথা পোস্ট করো”, “মেসেঞ্জারে রাহিমকে লেখো…”, “সেটিংসে গিয়ে অমুক বদলাও”। তখনই শুধু AI স্ক্রিন পড়ে ধাপে ধাপে করে।")
         root.addView(cmds)
         cards["cmds"] = cmds
@@ -251,6 +273,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val qa = qaCard()
         root.addView(qa)
         cards["qa"] = qa
+        val macros = macrosCard(); root.addView(macros); cards["macros"] = macros
+        val medit = meditCard(); root.addView(medit); cards["medit"] = medit
+        val remind = remindCard(); root.addView(remind); cards["remind"] = remind
         val note = label(
             "কাজ চলার সময় স্ক্রিনের লেখা আপনার বাছাই করা AI কোম্পানির সার্ভারে যায় (পাসওয়ার্ড ঘর বাদে)। key শুধু এই ফোনে থাকে। পাঠানো/পোস্ট/ডিলিটের আগে নোভিকা সবসময় জিজ্ঞেস করে।",
             12f, MUTED).apply { setPadding(0, dp(18), 0, 0) }
@@ -267,6 +292,15 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        if (prefs.getString("pending_page", null) == "medit") {
+            prefs.edit().remove("pending_page").apply()
+            prefs.getString("macro_draft", null)?.let { runCatching { draft = Macros.fromJson(org.json.JSONObject(it)) } }
+            val rec = Macros.stepsFromJson(prefs.getString("macro_recorded", null))
+            draft = draft.copy(steps = draft.steps + rec)
+            prefs.edit().remove("macro_draft").remove("macro_recorded").apply()
+            fillEditor()
+            showPage("medit")
+        }
         refreshChips()
         refreshProviders()
         refreshLang()
@@ -298,7 +332,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         drawerView.addView(label("Novika", 26f, bold = true))
         drawerView.addView(label("মেনু", 13f, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
-        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
+        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
             drawerView.addView(label(title, 17f).apply {
                 setPadding(dp(8), dp(14), dp(8), dp(14))
                 setOnClickListener { showPage(key); drawer(false) }
@@ -316,13 +350,307 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun showPage(key: String) {
         for ((k, v) in cards) {
-            v.visibility = if (key == "home") (if (k == "qa") View.GONE else View.VISIBLE) else (if (k == key) View.VISIBLE else View.GONE)
+            val homeSet = setOf("talk", "setup", "cmds", "prov", "note")
+            v.visibility = if (key == "home") (if (k in homeSet) View.VISIBLE else View.GONE) else (if (k == key) View.VISIBLE else View.GONE)
         }
         scroll.scrollTo(0, 0)
     }
 
     override fun onBackPressed() {
         if (drawerOpen) drawer(false) else super.onBackPressed()
+    }
+
+    // ---------------- স্লাইডার ----------------
+
+    private fun seek(title: String, min: Int, max: Int, key: String, def: Int, unit: String): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, 0) }
+        val cur = prefs.getInt(key, def)
+        val l = label("$title: $cur$unit", 13f, MUTED)
+        val sb = SeekBar(this).apply {
+            this.max = max - min
+            progress = cur - min
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    prefs.edit().putInt(key, p + min).apply()
+                    l.text = "$title: ${p + min}$unit"
+                    NovikaService.instance?.refreshBubble()
+                }
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        box.addView(l)
+        box.addView(sb)
+        return box
+    }
+
+    // ---------------- Actions (Macros) ----------------
+
+    private fun promptText(title: String, hint: String, number: Boolean = false, neutral: Pair<String, (EditText) -> Unit>? = null, onOk: (String) -> Unit) {
+        val et = EditText(this).apply {
+            this.hint = hint
+            inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+        }
+        val b = AlertDialog.Builder(this).setTitle(title).setView(et)
+            .setPositiveButton("যোগ করুন") { _, _ -> val t = et.text.toString().trim(); if (t.isNotEmpty()) onOk(t) }
+            .setNegativeButton("বাতিল", null)
+        if (neutral != null) b.setNeutralButton(neutral.first, null)
+        val d = b.create()
+        d.show()
+        neutral?.let { n -> d.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { n.second(et) } }
+    }
+
+    private fun macrosCard(): LinearLayout {
+        val c = card()
+        c.addView(label("Actions (Macros)", 18f, bold = true))
+        c.addView(label("একটি বাক্য (ট্রিগার) বলে একসাথে অনেক কাজ চালান — অ্যাপ খোলা, চ্যাট খোলা, বাটনে ক্লিক, স্ক্রল ইত্যাদি। ধাপগুলো হাতে বানাতে পারেন, অথবা “রেকর্ড” চেপে নিজে একবার করে দেখালেই নোভিকা শিখে নেয়। পরে ট্রিগারের ≥৫০% শব্দ বললেই চলবে।", 13f, MUTED)
+            .apply { setPadding(0, dp(6), 0, dp(6)) })
+        c.addView(chip("＋ নতুন Action") {
+            draft = Macros.Macro(System.currentTimeMillis(), "", "", emptyList())
+            fillEditor()
+            showPage("medit")
+        })
+        macroList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(macroList)
+        refreshMacros(c)
+        return c
+    }
+
+    private fun refreshMacros(unused: View? = null) {
+        macroList.removeAllViews()
+        val list = Macros.load(this)
+        if (list.isEmpty()) macroList.addView(label("এখনো কোনো Action নেই।", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        for (m in list) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = bg(0xFF0F1426.toInt(), 14)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            row.addView(label("⚡ ${m.name}", 15f, bold = true))
+            row.addView(label("ট্রিগার: “${m.trigger}” · ${m.steps.size}টি ধাপ", 13f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            actions.addView(chip("▶ চালাও", GOOD) {
+                val svc = NovikaService.instance
+                if (svc == null) Toast.makeText(this, "আগে অ্যাক্সেসিবিলিটি চালু করুন", Toast.LENGTH_SHORT).show()
+                else { Thread { svc.runMacro(m) }.start(); Toast.makeText(this, "চালু হচ্ছে… অন্য অ্যাপে যাচ্ছি", Toast.LENGTH_SHORT).show() }
+            })
+            actions.addView(chip("✎", 0xFF2A3354.toInt()) { draft = m; fillEditor(); showPage("medit") })
+            actions.addView(chip("🗑", BAD) {
+                Macros.save(this, Macros.load(this).filter { it.id != m.id })
+                refreshMacros()
+            })
+            row.addView(actions)
+            macroList.addView(row)
+        }
+    }
+
+    private fun meditCard(): LinearLayout {
+        val c = card()
+        c.addView(label("Action সম্পাদনা", 18f, bold = true))
+        meName = field("Action-এর নাম (যেমন: মাকে অডিও কল)")
+        meTrig = field("ট্রিগার বাক্য (যা বলবেন, যেমন: আমার মাকে হোয়াটসঅ্যাপে অডিও কল দাও)").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        c.addView(meName)
+        c.addView(meTrig)
+        c.addView(label("ধাপসমূহ (ওপর থেকে নিচে ক্রমানুসারে চলবে):", 14f, MUTED).apply { setPadding(0, dp(12), 0, dp(4)) })
+        meSteps = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(meSteps)
+        c.addView(chip("＋ ধাপ যোগ করুন") { syncDraft(); showStepMenu() })
+        c.addView(chip("● স্ক্রিন থেকে রেকর্ড করুন", BAD) {
+            syncDraft()
+            val svc = NovikaService.instance
+            if (svc == null) { Toast.makeText(this, "আগে অ্যাক্সেসিবিলিটি চালু করুন", Toast.LENGTH_SHORT).show(); return@chip }
+            prefs.edit().putString("macro_draft", Macros.toJson(draft).toString()).apply()
+            svc.startRecording()
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Toast.makeText(this, "রেকর্ড শুরু — এখন অ্যাপ খুলে কাজগুলো নিজে করুন, শেষে ওপরের 💾 Save চাপুন", Toast.LENGTH_LONG).show()
+        })
+        c.addView(chip("💾 সেভ করুন", GOOD) {
+            syncDraft()
+            if (draft.name.isBlank() || draft.trigger.isBlank() || draft.steps.isEmpty()) {
+                Toast.makeText(this, "নাম, ট্রিগার ও অন্তত একটি ধাপ লাগবে", Toast.LENGTH_SHORT).show(); return@chip
+            }
+            val l = Macros.load(this)
+            val i = l.indexOfFirst { it.id == draft.id }
+            if (i >= 0) l[i] = draft else l.add(draft)
+            Macros.save(this, l)
+            refreshMacros()
+            showPage("macros")
+        })
+        c.addView(chip("✖ বাতিল", 0xFF2A3354.toInt()) { showPage("macros") })
+        return c
+    }
+
+    private fun syncDraft() {
+        draft = draft.copy(name = meName.text.toString().trim(), trigger = meTrig.text.toString().trim())
+    }
+
+    private fun fillEditor() {
+        meName.setText(draft.name)
+        meTrig.setText(draft.trigger)
+        refreshSteps()
+    }
+
+    private fun refreshSteps() {
+        meSteps.removeAllViews()
+        if (draft.steps.isEmpty()) meSteps.addView(label("কোনো ধাপ নেই।", 13f, MUTED))
+        draft.steps.forEachIndexed { i, st ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = bg(0xFF0F1426.toInt(), 12)
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+            }
+            row.addView(label("${i + 1}. ${Macros.describe(st)}", 14f))
+            val a = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            a.addView(chip("↑", 0xFF2A3354.toInt()) { moveStep(i, -1) })
+            a.addView(chip("↓", 0xFF2A3354.toInt()) { moveStep(i, 1) })
+            a.addView(chip("🗑", BAD) { draft = draft.copy(steps = draft.steps.filterIndexed { k, _ -> k != i }); refreshSteps() })
+            row.addView(a)
+            meSteps.addView(row)
+        }
+    }
+
+    private fun moveStep(i: Int, d: Int) {
+        val j = i + d
+        if (j !in draft.steps.indices) return
+        val l = draft.steps.toMutableList()
+        val t = l[i]; l[i] = l[j]; l[j] = t
+        draft = draft.copy(steps = l)
+        refreshSteps()
+    }
+
+    private fun addStep(st: Macros.Step) {
+        draft = draft.copy(steps = draft.steps + st)
+        refreshSteps()
+    }
+
+    private fun showStepMenu() {
+        val items = arrayOf(
+            "📱 অ্যাপ খোলো", "💬 চ্যাট/কন্টাক্ট খোলো (WhatsApp/Messenger)", "👆 বাটনে ক্লিক (লেখা দিয়ে)",
+            "⬇ স্ক্রল নিচে", "⬆ স্ক্রল ওপরে", "⏳ অপেক্ষা", "⌨ লেখা টাইপ", "🔊 ভয়েসে বলো",
+            "⬅ পেছনে", "🏠 হোম", "↵ এন্টার", "🔎 সার্চ করো"
+        )
+        AlertDialog.Builder(this).setTitle("কোন ধাপ যোগ করবেন?").setItems(items) { _, w ->
+            when (w) {
+                0 -> pickApp()
+                1 -> pickChat()
+                2 -> promptText("বাটনের লেখা (যেমন: Voice call, Video call, Send, Like, লাইক, Menu)", "বাটনের নাম") { addStep(Macros.Step("click", a = it)) }
+                3 -> addStep(Macros.Step("scroll", a = "down"))
+                4 -> addStep(Macros.Step("scroll", a = "up"))
+                5 -> promptText("কত সেকেন্ড অপেক্ষা?", "যেমন: 3", number = true) { addStep(Macros.Step("wait", n = it.toIntOrNull()?.coerceIn(1, 60) ?: 2)) }
+                6 -> promptText("কী লিখবে?", "লেখা") { addStep(Macros.Step("type", a = it)) }
+                7 -> promptText("কী বলবে?", "বাক্য") { addStep(Macros.Step("say", a = it)) }
+                8 -> addStep(Macros.Step("back"))
+                9 -> addStep(Macros.Step("home"))
+                10 -> addStep(Macros.Step("enter"))
+                11 -> promptText("কী সার্চ করবে?", "সার্চের লেখা") { addStep(Macros.Step("search", a = it)) }
+            }
+        }.show()
+    }
+
+    private fun pickApp() {
+        val pm = packageManager
+        val apps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            .distinctBy { it.second }.sortedBy { it.first.lowercase() }
+        AlertDialog.Builder(this).setTitle("অ্যাপ বাছুন")
+            .setItems(apps.map { it.first }.toTypedArray()) { _, i -> addStep(Macros.Step("app", a = apps[i].second, b = apps[i].first)) }
+            .show()
+    }
+
+    private fun pickChat() {
+        AlertDialog.Builder(this).setTitle("কোন অ্যাপে?").setItems(arrayOf("WhatsApp", "Messenger")) { _, w ->
+            val app = if (w == 0) "whatsapp" else "messenger"
+            promptText("কন্টাক্ট/চ্যাটের নাম (বাংলা বা English)", "যেমন: মা বা Akash",
+                neutral = "📇 কন্টাক্ট লিস্ট" to { et -> pickContact(et) }) { addStep(Macros.Step("chat", a = app, b = it)) }
+        }.show()
+    }
+
+    private fun pickContact(target: EditText) {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3)
+            Toast.makeText(this, "অনুমতি দিয়ে আবার চাপুন", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = sortedSetOf<String>()
+        runCatching {
+            contentResolver.query(ContactsContract.Contacts.CONTENT_URI, arrayOf(ContactsContract.Contacts.DISPLAY_NAME), null, null, null)?.use { c ->
+                while (c.moveToNext()) c.getString(0)?.let { names.add(it) }
+            }
+        }
+        if (names.isEmpty()) { Toast.makeText(this, "কন্টাক্ট পাওয়া যায়নি", Toast.LENGTH_SHORT).show(); return }
+        val arr = names.toTypedArray()
+        AlertDialog.Builder(this).setTitle("কন্টাক্ট বাছুন").setItems(arr) { _, i -> target.setText(arr[i]) }.show()
+    }
+
+    // ---------------- Reminders ----------------
+
+    private fun remindCard(): LinearLayout {
+        val c = card()
+        c.addView(label("Reminders", 18f, bold = true))
+        c.addView(label("সময় ও লেখা ঠিক করুন। সময় হলে নোভিকা শব্দ করে ভয়েসে লেখাটা ৩ বার পড়ে শোনাবে — যাতে কাজ মিস না হয়।", 13f, MUTED)
+            .apply { setPadding(0, dp(6), 0, dp(4)) })
+        remText = field("কী মনে করাতে হবে (যেমন: ওষুধ খাও)").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        c.addView(remText)
+        remWhen = label("সময় বাছা হয়নি", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) }
+        c.addView(remWhen)
+        c.addView(chip("🕒 তারিখ ও সময় বাছুন") {
+            val now = Calendar.getInstance()
+            DatePickerDialog(this, { _, y, mo, d ->
+                TimePickerDialog(this, { _, h, mi ->
+                    val cal = Calendar.getInstance().apply { set(y, mo, d, h, mi, 0); set(Calendar.MILLISECOND, 0) }
+                    remAt = cal.timeInMillis
+                    remWhen.text = "⏰ " + SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()).format(Date(remAt))
+                }, now.get(Calendar.HOUR_OF_DAY), now.get(Calendar.MINUTE), false).show()
+            }, now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH)).show()
+        })
+        c.addView(Switch(this).apply {
+            text = "প্রতিদিন একই সময়ে"
+            setTextColor(TEXT)
+            setPadding(0, dp(10), 0, 0)
+            setOnCheckedChangeListener { _, on -> remDaily = on }
+        })
+        c.addView(chip("＋ রিমাইন্ডার সেভ", GOOD) {
+            val t = remText.text.toString().trim()
+            if (t.isEmpty() || remAt <= System.currentTimeMillis()) {
+                Toast.makeText(this, "লেখা দিন এবং ভবিষ্যতের সময় বাছুন", Toast.LENGTH_SHORT).show(); return@chip
+            }
+            Reminders.add(this, t, remAt, remDaily)
+            remText.setText(""); remAt = 0L; remWhen.text = "সময় বাছা হয়নি"
+            refreshReminders()
+        })
+        remList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(remList)
+        refreshReminders()
+        return c
+    }
+
+    private fun refreshReminders() {
+        remList.removeAllViews()
+        val list = Reminders.load(this).sortedBy { it.at }
+        if (list.isEmpty()) remList.addView(label("কোনো রিমাইন্ডার নেই।", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        for (r in list) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = bg(0xFF0F1426.toInt(), 14)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            row.addView(label("⏰ " + SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()).format(Date(r.at)) + if (r.daily) "  (প্রতিদিন)" else "", 14f, ACCENT, bold = true))
+            row.addView(label(r.text, 15f).apply { setPadding(0, dp(4), 0, 0) })
+            val a = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            a.addView(chip("🔊", 0xFF2A3354.toInt()) { reply(r.text) })
+            a.addView(chip("🗑", BAD) { Reminders.remove(this, r.id); refreshReminders() })
+            row.addView(a)
+            remList.addView(row)
+        }
     }
 
     // ---------------- Q&A ডাটাবেজ ----------------
@@ -529,7 +857,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun dispatch(said: String) = dispatch(listOf(said))
 
     private fun dispatch(alts: List<String>) {
-        QA.match(this, alts)?.let { reply(it.a); return }
+        if (Macros.match(this, alts) == null) QA.match(this, alts)?.let { reply(it.a); return }
         val service = NovikaService.instance
         if (service == null) {
             reply("আগে অ্যাক্সেসিবিলিটি চালু করুন (সেটআপ কার্ড দেখুন)।")

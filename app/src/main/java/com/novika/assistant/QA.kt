@@ -27,7 +27,12 @@ object QA {
     }
 
     private fun keys(text: String): List<Set<String>> =
-        Engine.tokens(text).map { Engine.forms(it).toSet() }
+        Engine.tokens(text).map { tok ->
+            val set = Engine.forms(tok).toMutableSet()
+            val sk = Engine.skeleton(tok)
+            if (sk.length >= 3) set.add("sk:$sk")
+            set.toSet()
+        }
 
     /** 0.0..1.0 — মিলে যাওয়া শব্দ ÷ দুই বাক্যের বড়টির শব্দসংখ্যা */
     fun score(stored: String, said: String): Double {
@@ -44,7 +49,9 @@ object QA {
         return common.toDouble() / maxOf(a.size, b.size)
     }
 
-    fun match(ctx: Context, alts: List<String>): Item? {
+    fun match(ctx: Context, alts: List<String>): Item? = matchScore(ctx, alts)?.first
+
+    fun matchScore(ctx: Context, alts: List<String>): Pair<Item, Double>? {
         val list = load(ctx)
         if (list.isEmpty()) return null
         var best: Item? = null
@@ -53,6 +60,6 @@ object QA {
             val s = score(it.q, said)
             if (s > bs) { bs = s; best = it }
         }
-        return if (bs >= 0.5) best else null
+        return if (best != null && bs >= 0.5) best to bs else null
     }
 }

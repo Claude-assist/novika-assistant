@@ -187,4 +187,10 @@ class EngineTest {
         assertEquals(Engine.Cmd.Next(false), p("previous"))
         assertEquals(Engine.Cmd.Media("next"), p("পরের গান"))
     }
+
+    @Test fun macroTriggerMatch() {
+        val trig = "আমার মা কে Whatsap এ অডিও কল দাও"
+        assertTrue(QA.score(trig, "মাকে হোয়াটসঅ্যাপে অডিও কল দাও") >= 0.5)
+        assertTrue(QA.score(trig, "ফেসবুক খোলো") < 0.5)
+    }
 }

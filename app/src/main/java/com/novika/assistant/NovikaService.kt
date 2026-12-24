@@ -81,6 +81,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var statusView: TextView? = null
     private var buttonRow: LinearLayout? = null
     private var bubble: TextView? = null
+    private var bubbleLp: WindowManager.LayoutParams? = null
     private var badgeView: FrameLayout? = null
     private var hideRunnable: Runnable? = null
 
@@ -116,6 +117,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event != null && recSteps != null) recordEvent(event)
         if (!numberMode || voiceOpen || event == null) return
         val t = event.eventType
         if (t != AccessibilityEvent.TYPE_VIEW_SCROLLED && t != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
@@ -227,9 +229,15 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         Thread {
             try {
                 if (!numberMode) {
-                    QA.match(this, alts)?.let {
-                        main.post { showBox(it.a); setButtons(emptyList()) }
-                        speak(it.a)
+                    val mm = Macros.match(this, alts)
+                    val qq = QA.matchScore(this, alts)
+                    if (mm != null && (qq == null || mm.second >= qq.second)) {
+                        runMacro(mm.first)
+                        return@Thread
+                    }
+                    if (qq != null) {
+                        main.post { showBox(qq.first.a); setButtons(emptyList()) }
+                        speak(qq.first.a)
                         hideLater(12000)
                         return@Thread
                     }
@@ -1269,6 +1277,234 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         return answer.get()
     }
 
+
+    // ---------------- রিমাইন্ডার ----------------
+
+    @Volatile private var reminderStop = false
+
+    /** সময় হলে ডাকা হয়: শব্দ + ভয়েসে ৩ বার পড়ে শোনায় (“ঠিক আছে” চাপলে থামে) */
+    fun remind(text: String) {
+        reminderStop = false
+        main.post {
+            showBox("⏰ রিমাইন্ডার: $text")
+            setButtons(listOf("✔ ঠিক আছে" to { reminderStop = true; tts?.stop(); hideLater(300) }))
+        }
+        Thread {
+            runCatching {
+                RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play()
+            }
+            Thread.sleep(1200)
+            for (k in 0 until 3) {
+                if (reminderStop) break
+                speak("রিমাইন্ডার। $text")
+                var w = 0
+                while (w < 80 && !reminderStop) { Thread.sleep(100); w++ }
+            }
+            hideLater(20000)
+        }.start()
+    }
+
+    // ---------------- Macro চালানো ----------------
+
+    fun runMacro(m: Macros.Macro) {
+        val mark = stopCounter
+        val apps = installedApps()
+        main.post { setButtons(listOf(stopPair())) }
+        for ((i, st) in m.steps.withIndex()) {
+            if (stopCounter != mark) { flash("থামালাম"); return }
+            status("▶ ${m.name} (${i + 1}/${m.steps.size})\n${Macros.describe(st)}")
+            val ok = runStep(st, apps, mark)
+            if (stopCounter != mark) { flash("থামালাম"); return }
+            if (!ok) { flash("“${m.name}” ${i + 1} নম্বর ধাপে আটকে গেল: ${Macros.describe(st)}"); return }
+            Thread.sleep(900)
+        }
+        finishTask("“${m.name}” শেষ")
+    }
+
+    private fun runStep(st: Macros.Step, apps: List<Commands.App>, mark: Int): Boolean {
+        when (st.t) {
+            "app" -> {
+                if (isBlocked(st.a)) return false
+                if (!launch(st.a)) return false
+                waitForPkg(st.a, 7000)
+                Thread.sleep(1500)
+                return true
+            }
+            "chat" -> {
+                val pkg = chatPkg(st.a) ?: return false
+                return openChat(st.a, pkg, st.b, null) != 0
+            }
+            "click" -> return clickStep(st)
+            "scroll" -> return perform(if (st.a == "up") Commands.Local.SCROLL_UP else Commands.Local.SCROLL_DOWN)
+            "wait" -> {
+                var w = 0
+                while (w < st.n * 10 && stopCounter == mark) { Thread.sleep(100); w++ }
+                return true
+            }
+            "type" -> { typeFocused(st.a); return true }
+            "say" -> { speak(st.a); Thread.sleep(1500); return true }
+            "back" -> return back()
+            "home" -> return home()
+            "enter" -> { pressEnterFocused(); return true }
+            "search" -> return doSearch(st.a, null)
+        }
+        return false
+    }
+
+    private fun clickStep(st: Macros.Step): Boolean {
+        if (st.a.isNotBlank()) {
+            var translated = false
+            for (k in 0 until 4) {
+                val s = readScreen()
+                var idx = bestNode(st.a, s, 60)
+                if (idx < 0 && !translated && Translate.hasBangla(st.a)) {
+                    translated = true
+                    Translate.toEnglish(st.a)?.let { idx = bestNode(it, s, 60) }
+                }
+                val node = if (idx >= 0) s.node(idx) else null
+                if (node != null) {
+                    val label = s.texts[idx].ifBlank { s.label(idx) }
+                    if (!allowAction(label)) return false
+                    return tap(node)
+                }
+                Thread.sleep(900)
+            }
+        }
+        if (st.x > 0 && st.y > 0) return swipePath(st.x.toFloat(), st.y.toFloat(), st.x.toFloat(), st.y.toFloat(), 60)
+        return false
+    }
+
+    // ---------------- স্ক্রিন থেকে রেকর্ড (Macro বানানো) ----------------
+
+    private var recSteps: ArrayList<Macros.Step>? = null
+    private var recLastPkg = ""
+    private var recLastScrollAt = 0L
+    private var recPrevY = 0
+    private var recPill: LinearLayout? = null
+    private var recCount: TextView? = null
+
+    fun startRecording() {
+        recSteps = ArrayList()
+        recLastPkg = ""
+        recLastScrollAt = 0L
+        main.post { showRecPill() }
+    }
+
+    private fun addRec(st: Macros.Step) {
+        recSteps?.add(st)
+        main.post { recCount?.text = "● REC ${recSteps?.size ?: 0}" }
+    }
+
+    private fun showRecPill() {
+        hideRecPill()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val d = resources.displayMetrics.density
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * d).toInt(), (6 * d).toInt(), (12 * d).toInt(), (6 * d).toInt())
+            background = GradientDrawable().apply { setColor(0xF0141830.toInt()); cornerRadius = 30 * d }
+        }
+        val cnt = TextView(this).apply { text = "● REC 0"; setTextColor(RECORDING); textSize = 14f; typeface = Typeface.DEFAULT_BOLD }
+        pill.addView(cnt)
+        fun btn(t: String, a: () -> Unit) = TextView(this).apply {
+            text = t; setTextColor(Color.WHITE); textSize = 15f
+            setPadding((12 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
+            setOnClickListener { a() }
+        }
+        pill.addView(btn("⬅") { addRec(Macros.Step("back")); back() })
+        pill.addView(btn("⏳") { addRec(Macros.Step("wait", n = 2)); flash("২ সেকেন্ড অপেক্ষা যোগ হলো") })
+        pill.addView(btn("💾 Save") { stopRecording(true) })
+        pill.addView(btn("✖") { stopRecording(false) })
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = (40 * d).toInt() }
+        wm.addView(pill, lp)
+        recPill = pill
+        recCount = cnt
+    }
+
+    private fun hideRecPill() {
+        recPill?.let { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } }
+        recPill = null
+    }
+
+    private fun stopRecording(save: Boolean) {
+        val steps = recSteps ?: return
+        recSteps = null
+        hideRecPill()
+        if (save) {
+            prefs().edit().putString("macro_recorded", Macros.stepsToJson(steps)).putString("pending_page", "medit").apply()
+            runCatching {
+                startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+            }
+            flash("${steps.size}টি ধাপ রেকর্ড হলো")
+        } else flash("রেকর্ড বাতিল")
+    }
+
+    private fun launcherPkg(): String =
+        packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName ?: ""
+
+    private fun recordEvent(e: AccessibilityEvent) {
+        val steps = recSteps ?: return
+        val pkg = e.packageName?.toString() ?: return
+        if (pkg == packageName || pkg.contains("systemui") || pkg.contains("inputmethod") || pkg.contains("keyboard") || isBlocked(pkg)) return
+        when (e.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg != recLastPkg && pkg != launcherPkg()) {
+                    recLastPkg = pkg
+                    val label = runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+                    addRec(Macros.Step("app", a = pkg, b = label))
+                }
+            }
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                val src = e.source
+                var label = ""
+                var x = 0
+                var y = 0
+                if (src != null) {
+                    if (src.isPassword) return
+                    label = if (src.isEditable) "" else fullLabel(src).take(60)
+                    if (label.isBlank() && !src.isEditable) {
+                        for (i in 0 until minOf(src.childCount, 6)) {
+                            val c = src.getChild(i) ?: continue
+                            label = fullLabel(c).take(60)
+                            if (label.isNotBlank()) break
+                        }
+                    }
+                    val r = rectOf(src)
+                    x = r.centerX(); y = r.centerY()
+                } else label = e.text?.joinToString(" ")?.take(60) ?: ""
+                addRec(Macros.Step("click", a = label, b = pkg, x = x, y = y))
+            }
+            AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                var dy = if (Build.VERSION.SDK_INT >= 28) e.scrollDeltaY else 0
+                if (dy == 0) dy = e.scrollY - recPrevY
+                recPrevY = e.scrollY
+                val now = System.currentTimeMillis()
+                if (dy != 0) {
+                    val dir = if (dy > 0) "down" else "up"
+                    val last = steps.lastOrNull()
+                    if (!(last != null && last.t == "scroll" && last.a == dir && now - recLastScrollAt < 900)) {
+                        addRec(Macros.Step("scroll", a = dir))
+                    }
+                }
+                recLastScrollAt = now
+            }
+            AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
+                if (e.isPassword) return
+                val text = e.text?.joinToString("") ?: ""
+                if (text.isBlank()) return
+                val last = steps.lastOrNull()
+                if (last != null && last.t == "type") steps[steps.size - 1] = Macros.Step("type", a = text)
+                else addRec(Macros.Step("type", a = text))
+            }
+        }
+    }
+
     // ---------------- ওভারলে ----------------
 
     private fun stopPair(): Pair<String, () -> Unit> = "⏹ থামাও" to { stopTask() }
@@ -1312,13 +1548,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun buildBubble(wm: WindowManager, density: Float) {
-        val size = (60 * density).toInt()
+        var size = (prefs().getInt("bsize", 44) * density).toInt()
         val m = resources.displayMetrics
         val v = TextView(this).apply {
             text = "🎤"
-            textSize = 26f
+            textSize = prefs().getInt("bsize", 44) * 0.42f
             gravity = Gravity.CENTER
-            alpha = 0.95f
+            alpha = prefs().getInt("balpha", 90) / 100f
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT); setStroke((3 * density).toInt(), 0x88FFFFFF.toInt()) }
             elevation = 10f
         }
@@ -1360,11 +1596,23 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         v.visibility = View.GONE
         wm.addView(v, lp)
         bubble = v
+        bubbleLp = lp
     }
 
     /** সেটিংসে চালু/বন্ধ বদলালে ডাকা হয় */
     fun refreshBubble() {
-        main.post { bubble?.visibility = if (prefs().getBoolean("bubble", true)) View.VISIBLE else View.GONE }
+        main.post {
+            val b = bubble ?: return@post
+            b.visibility = if (prefs().getBoolean("bubble", true)) View.VISIBLE else View.GONE
+            b.alpha = prefs().getInt("balpha", 90) / 100f
+            val dp = prefs().getInt("bsize", 44)
+            b.textSize = dp * 0.42f
+            bubbleLp?.let {
+                it.width = (dp * resources.displayMetrics.density).toInt()
+                it.height = it.width
+                runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(b, it) }
+            }
+        }
     }
 
     private fun showBox(text: String) {
