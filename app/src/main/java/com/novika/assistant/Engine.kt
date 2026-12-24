@@ -113,6 +113,8 @@ object Engine {
             if (ch in '\u0980'..'\u09FF') {
                 val next = n.getOrNull(i + 1)
                 val m: String? = when {
+                    ch == 'য' && i > 0 && n[i - 1] == '্' -> ""
+
                     (ch == 'ড' || ch == 'ঢ') && next == '\u09BC' -> { i++; "r" }
                     ch == 'য' && next == '\u09BC' -> { i++; "" }
                     else -> BN[ch]
@@ -514,11 +516,13 @@ object Engine {
     /** টোকেনের s-তম শব্দ থেকে শেষ পর্যন্ত — মূল বাক্য থেকে (বিরামচিহ্ন/বড়হাতের অক্ষর অক্ষত রেখে) */
     private fun textAfter(said: String, t: List<String>, s: Int): String? {
         if (s >= t.size) return null
-        val word = t[s]
-        val low = said.lowercase()
-        val at = low.indexOf(word)
-        val out = if (at >= 0) said.substring(at).trim() else t.drop(s).joinToString(" ")
-        return out.takeIf { it.isNotBlank() }
+        val words = said.trim().split(Regex("\\s+"))
+        var count = 0
+        for ((i, w) in words.withIndex()) {
+            if (count >= s) return words.drop(i).joinToString(" ").takeIf { it.isNotBlank() }
+            count += tokens(w).size
+        }
+        return t.drop(s).joinToString(" ").takeIf { it.isNotBlank() }
     }
 
     private fun call(t: List<String>, said: String): Cmd? {
@@ -551,7 +555,8 @@ object Engine {
 
     private fun queryOf(t: List<String>, skipIdx: Int?): String =
         t.filterIndexed { i, w ->
-            i != skipIdx && w !in OPEN && w !in SEARCH && w !in PLAY_STRONG && w !in PLAY_WEAK && w !in FILLER &&
+            i != skipIdx && w !in OPEN && w !in SEARCH && w !in PLAY_STRONG && w !in PLAY_WEAK &&
+                (w !in FILLER || w in setOf("আমার", "আমাকে", "আমি", "এই", "ওই", "my", "me", "i", "you", "the", "a", "to", "in", "on", "for", "from", "want", "now")) &&
                 w !in setOf("গুগল", "google", "গুগলে", "ওয়েবে", "web", "ইউটিউবে", "এর", "গান", "ভিডিও", "video", "song")
         }.joinToString(" ").trim()
 
@@ -559,6 +564,7 @@ object Engine {
     fun parse(said: String, installed: List<Commands.App>): Cmd? {
         val t = tokens(said)
         if (t.isEmpty()) return null
+        media(t)?.let { return it }
         if (Commands.isStop(said)) return Cmd.Stop
 
         message(t, said, installed)?.let { return it }
