@@ -601,7 +601,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun resolveNumber(who: String): Contacts.C? {
-        val digits = who.map { if (it in '০'..'৯') ('0' + (it - '০')) else it }.filter { it.isDigit() }
+        val digits = who.map { if (it in '০'..'৯') ('0' + (it - '০')) else it }.filter { it.isDigit() }.joinToString("")
         if (digits.length >= 7) return Contacts.C(who, digits)
         return Contacts.find(this, who)
     }
