@@ -143,7 +143,7 @@ class Agent(
             "open_app" -> {
                 val wanted = args.optString("name")
                 val apps = svc.installedApps()
-                val app = Commands.findApp(wanted, apps)
+                val app = Engine.resolveApp(wanted, apps) ?: Commands.findApp(wanted, apps)
                 when {
                     app == null -> Res("অ্যাপ পাওয়া যায়নি। ইনস্টল করা অ্যাপ: " +
                         apps.map { it.label }.distinct().sorted().take(60).joinToString(", "))

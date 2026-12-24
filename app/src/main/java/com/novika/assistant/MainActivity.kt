@@ -47,8 +47,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var typed: EditText
     private lateinit var statusChips: LinearLayout
     private lateinit var providerList: LinearLayout
-    private lateinit var autoInfo: TextView
-    private lateinit var alwaysSwitch: Switch
+    private lateinit var langRow: LinearLayout
 
     private val prefs get() = getSharedPreferences("novika", MODE_PRIVATE)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -118,7 +117,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         // হেডার
         root.addView(label("নোভিকা", 34f, bold = true))
-        root.addView(label("আপনার বাংলা ভয়েস AI সহকারী", 14f, MUTED))
+        root.addView(label("আপনার বাংলা ভয়েস AI সহকারী — ফোনে বসেই সব নিয়ন্ত্রণ", 14f, MUTED))
         statusChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(statusChips)
 
@@ -129,13 +128,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             text = "🎤"
             textSize = 40f
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT) }
-            layoutParams = LinearLayout.LayoutParams(dp(96), dp(96)).apply { topMargin = dp(6) }
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF8E7BFF.toInt(), 0xFF4D7CFF.toInt())).apply { shape = GradientDrawable.OVAL }
+            elevation = dp(8).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dp(104), dp(104)).apply { topMargin = dp(6) }
             setOnClickListener { listen() }
         }
         talkCard.addView(mic)
         heard = label("", 14f, MUTED, center = true).apply { setPadding(0, dp(12), 0, 0) }
-        answer = label("মাইক চেপে বলুন, যেমন: “হোয়াটসঅ্যাপ খুলে রাহিমকে লেখো আমি আসছি”", 16f, center = true)
+        answer = label("মাইক চেপে বলুন, যেমন: “ইউটিউবে তুমি আমার প্লে করো” বা “রাহিমকে লেখো আমি আসছি”", 16f, center = true)
             .apply { setPadding(0, dp(6), 0, dp(4)) }
         talkCard.addView(heard)
         talkCard.addView(answer)
@@ -145,6 +145,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             val t = typed.text.toString().trim()
             if (t.isNotEmpty()) { heard.text = "আপনি লিখলেন: $t"; dispatch(t) }
         })
+        langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        talkCard.addView(langRow)
         root.addView(talkCard)
 
         // সেটআপ কার্ড
@@ -155,6 +157,18 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setup.addView(chip("অ্যাক্সেসিবিলিটি সেটিংস খুলুন") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
+        setup.addView(label("২) ঐচ্ছিক অনুমতি — যে ফিচার চান শুধু সেটার জন্য দিন:", 13f, MUTED).apply { setPadding(0, dp(12), 0, 0) })
+        val permRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        permRow.addView(chip("👥 কন্টাক্ট (নাম বলে কল/মেসেজ)", 0xFF2A3354.toInt()) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3)
+        })
+        permRow.addView(chip("📞 সরাসরি কল ও 💬 এসএমএস", 0xFF2A3354.toInt()) {
+            requestPermissions(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS), 4)
+        })
+        permRow.addView(chip("🔆 ব্রাইটনেস কন্ট্রোল", 0xFF2A3354.toInt()) {
+            startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:$packageName")))
+        })
+        setup.addView(permRow)
         val sw = Switch(this).apply {
             text = "ভাসমান মাইক বাটন (যেকোনো অ্যাপের ওপরে)"
             setTextColor(TEXT)
@@ -166,22 +180,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(14), 0, 0)
         }
         setup.addView(sw)
-        val always = Switch(this).apply {
-            alwaysSwitch = this
-            text = "সবসময় শোনা — “নোভিকা …” বললেই সাড়া দেয়"
-            setTextColor(TEXT)
-            isChecked = prefs.getBoolean("always", true)
-            setOnCheckedChangeListener { _, on ->
-                prefs.edit().putBoolean("always", on).apply()
-                NovikaService.instance?.refreshAuto()
-            }
-            setPadding(0, dp(14), 0, 0)
-        }
-        setup.addView(always)
-        autoInfo = label("", 12f, MUTED).apply { setPadding(0, dp(6), 0, 0) }
-        setup.addView(autoInfo)
-        setup.addView(label("উদাহরণ: “নোভিকা, স্ক্রল ডাউন” — একবার ডাকার পর ১০ সেকেন্ড আর ডাকতে হয় না। সবসময় শোনায় ব্যাটারি কিছুটা বেশি খরচ হয়।", 12f, MUTED)
-            .apply { setPadding(0, dp(6), 0, 0) })
         val ask = Switch(this).apply {
             text = "পাঠানো/পোস্টের আগে জিজ্ঞেস করো"
             setTextColor(TEXT)
@@ -190,28 +188,26 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(14), 0, 0)
         }
         setup.addView(ask)
-        setup.addView(label("বন্ধ থাকলে: নোভিকা পাঠানোর আগে ৩ সেকেন্ড দেখায়, “থামো” বললে থামে — স্ক্রিনে চাপতে হয় না। চালু থাকলে জিজ্ঞেস করে, আপনি “হ্যাঁ” বা “না” বললেই হয়। টাকা-পয়সা বা ডিলিটের আগে সবসময় জিজ্ঞেস করে।", 12f, MUTED)
+        setup.addView(label("বন্ধ থাকলে: নোভিকা পাঠানোর আগে ৩ সেকেন্ড দেখায়, ⏹ চাপলে বা 🎤 চেপে “থামো” বললে থামে। চালু থাকলে জিজ্ঞেস করে, আপনি “হ্যাঁ” বা “না” বললেই হয়। টাকা-পয়সা বা ডিলিটের আগে সবসময় জিজ্ঞেস করে।", 12f, MUTED)
             .apply { setPadding(0, dp(6), 0, 0) })
         root.addView(setup)
 
         val cmds = card()
         cmds.addView(label("কী কী বলতে পারেন", 18f, bold = true))
-        cmds.addView(label(
-            "⚡ সঙ্গে সঙ্গে (AI ছাড়া, ফ্রি):\n" +
-            "• স্ক্রল আপ / ডাউন / একদম উপরে\n" +
-            "• পেছনে যাও · হোমে যাও · রিসেন্ট · নোটিফিকেশন · কুইক সেটিংস\n" +
-            "• ফোন লক করো · স্ক্রিনশট নাও · পাওয়ার মেনু\n" +
-            "• ভলিউম বাড়াও/কমাও · টর্চ জ্বালাও/নেভাও\n" +
-            "• কয়টা বাজে · আজ কত তারিখ · ব্যাটারি কত\n" +
-            "• ওয়াইফাই / ডেটা / ডিস্টার্ব / এয়ারপ্লেন / আই কেয়ার / এক্সট্রা ডিম / ব্যাটারি সেভার / হটস্পট / ব্লুটুথ / লোকেশন / অটো রোটেট / ডার্ক মোড — “… চালু করো” বা “… বন্ধ করো”\n" +
-            "• সেটিংস খোলো\n" +
-            "• ৫ মিনিটের টাইমার\n" +
-            "• ইউটিউব খোলো (শুধু অ্যাপের নাম থাকলে)\n" +
-            "• “সেন্ড চাপো” — স্ক্রিনের লেখা দেখে চাপে\n\n" +
-            "🤖 AI লাগে (প্রোভাইডার দরকার):\n" +
-            "• হোয়াটসঅ্যাপে রাহিমকে লেখো আমি আসছি\n" +
-            "• ইউটিউবে বাংলা গান সার্চ করো\n" +
-            "• ফেসবুকে এই ছবির নিচে কমেন্ট লেখো…", 13f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+        cmds.addView(label("সব কমান্ড AI ছাড়া, ফ্রি, সঙ্গে সঙ্গে চলে — বাংলা, English বা মিশিয়ে বললেও হয়।", 12f, MUTED).apply { setPadding(0, dp(4), 0, dp(2)) })
+        fun section(title: String, body: String) {
+            val head = label("▸ $title", 15f, ACCENT, bold = true).apply { setPadding(0, dp(12), 0, 0) }
+            val text = label(body, 13f, MUTED).apply { setPadding(0, dp(4), 0, 0); visibility = View.GONE }
+            head.setOnClickListener { text.visibility = if (text.visibility == View.GONE) View.VISIBLE else View.GONE }
+            cmds.addView(head); cmds.addView(text)
+        }
+        section("অ্যাপ খোলা", "• ফেসবুক ওপেন করো · open Facebook · ওপেন ফেসবুক · শুধু “ইউটিউব”\n• যেকোনো ইনস্টল করা অ্যাপের নাম (বাংলা বা English) — পাঠাও, দারাজ, ক্যামেরা, গ্যালারি…")
+        section("সার্চ ও প্লে", "• ইউটিউবে আরিজিত সিং সার্চ করো\n• সার্চ লোফি গান (স্ক্রিনে সার্চ বার থাকলে লিখে সার্চ করে)\n• ইউটিউবে তুমি আমার প্লে করো · প্লে despacito (স্ক্রিনের টাইটেল মিলিয়ে চালায়)\n• গুগলে বাংলাদেশের রাজধানী সার্চ করো\n• ফেসবুক/ম্যাপস/প্লে স্টোর/ক্রোম/স্পটিফাই — “… সার্চ …”")
+        section("স্ক্রিন নিয়ন্ত্রণ", "• স্ক্রল ডাউন / আপ / একদম উপরে\n• পেছনে যাও · হোমে যাও · রিসেন্ট · নোটিফিকেশন · কুইক সেটিংস\n• “সেন্ড চাপো”, “লাইক”, “ডাউনলোড”, “ওকে” — স্ক্রিনের যেকোনো লেখা বললেই সেটাতে ক্লিক\n• নম্বর দেখাও → “৫ চাপো” (স্ক্রিনের সব বাটনে নম্বর বসে) · নম্বর বন্ধ\n• টাইপ করো hello · কপি · পেস্ট · সব সিলেক্ট · মুছে ফেলো · এন্টার")
+        section("ফোন ও শর্টকাট", "• ফোন লক করো · স্ক্রিনশট নাও · পাওয়ার মেনু\n• ভলিউম বাড়াও/কমাও · টর্চ জ্বালাও/নেভাও · ব্রাইটনেস ফুল/কমাও/৫০\n• সাইলেন্ট / ভাইব্রেট / নরমাল মোড\n• ওয়াইফাই, ডেটা, ডিস্টার্ব, এয়ারপ্লেন, আই কেয়ার, এক্সট্রা ডিম, ব্যাটারি সেভার, হটস্পট, ব্লুটুথ, লোকেশন, ডার্ক মোড — “চালু করো/বন্ধ করো”")
+        section("যোগাযোগ", "• রাহিমকে কল করো · call Rahim · ০১৭… এ কল করো\n• রাহিমকে লেখো আমি আসছি (WhatsApp)\n• রাহিমকে এসএমএস পাঠাও কাল দেখা হবে\n• মিরপুর ডিরেকশন / navigate to Dhanmondi\n(নাম বলে কল/মেসেজে কন্টাক্ট অনুমতি লাগে)")
+        section("টুলস", "• ৫ মিনিটের টাইমার · সকাল ৭টায় অ্যালার্ম\n• ৫ গুণ ৭ কত · 12 plus 8\n• কয়টা বাজে · আজ কত তারিখ · ব্যাটারি কত\n• গান থামাও · পরের গান · আগের গান")
+        section("AI লাগে (জটিল কাজ)", "যা ওপরের কোনো নিয়মে মেলে না — যেমন “ফেসবুকে এই কথা পোস্ট করো”, “মেসেঞ্জারে রাহিমকে লেখো…”, “সেটিংসে গিয়ে অমুক বদলাও”। তখনই শুধু AI স্ক্রিন পড়ে ধাপে ধাপে করে।")
         root.addView(cmds)
 
         // প্রোভাইডার কার্ড
@@ -228,31 +224,24 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             "কাজ চলার সময় স্ক্রিনের লেখা আপনার বাছাই করা AI কোম্পানির সার্ভারে যায় (পাসওয়ার্ড ঘর বাদে)। key শুধু এই ফোনে থাকে। পাঠানো/পোস্ট/ডিলিটের আগে নোভিকা সবসময় জিজ্ঞেস করে।",
             12f, MUTED).apply { setPadding(0, dp(18), 0, 0) })
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
-        }
     }
 
     override fun onResume() {
         super.onResume()
         refreshChips()
         refreshProviders()
-        NovikaService.instance?.autoHold(false)
-        NovikaService.instance?.refreshAuto()
-        alwaysSwitch.isChecked = prefs.getBoolean("always", true)
-        refreshAutoInfo()
+        refreshLang()
     }
 
-    private fun refreshAutoInfo() {
-        val heard = NovikaService.lastHeard
-        autoInfo.text = "সবসময় শোনা: ${NovikaService.autoStatus}" +
-            (if (heard.isNotBlank()) "\nশেষ যা শুনেছে: “$heard”" else "") +
-            "\n(ভাসমান 🎤 বাটন ১ সেকেন্ড চেপে ধরলে এটি চালু/বন্ধ হয়)"
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        NovikaService.instance?.refreshAuto()
+    private fun refreshLang() {
+        langRow.removeAllViews()
+        val cur = Voice.lang(this)
+        for ((k, t) in listOf("bn" to "বাংলা", "en" to "English", "both" to "উভয়")) {
+            langRow.addView(chip(t, if (cur == k) ACCENT else 0xFF2A3354.toInt()) {
+                prefs.edit().putString("lang", k).apply()
+                refreshLang()
+            })
+        }
     }
 
     private fun refreshChips() {
@@ -382,40 +371,34 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun listen() {
         tts.stop()
-        NovikaService.instance?.autoHold(true)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "bn-BD")
-            .putExtra(RecognizerIntent.EXTRA_PROMPT, "বলুন…")
         try {
-            startActivityForResult(intent, SPEECH)
+            startActivityForResult(Voice.intent(this), SPEECH)
         } catch (e: ActivityNotFoundException) {
-            reply("কথা বোঝার সার্ভিস পাওয়া যায়নি। Google অ্যাপ ইনস্টল বা চালু করুন।")
+            reply("কথা বোঝার সার্ভিস পাওয়া যায়নি। Google অ্যাপ ইনস্টল বা আপডেট করুন, অথবা নিচের ঘরে লিখুন।")
         }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        NovikaService.instance?.autoHold(false)
         if (requestCode != SPEECH || resultCode != RESULT_OK) return
-        val said = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull() ?: return
-        heard.text = "আপনি বললেন: $said"
-        dispatch(said)
+        val alts = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
+        if (alts.isEmpty()) return
+        heard.text = "আপনি বললেন: ${alts[0]}"
+        dispatch(alts)
     }
 
-    private fun dispatch(said: String) {
+    private fun dispatch(said: String) = dispatch(listOf(said))
+
+    private fun dispatch(alts: List<String>) {
         val service = NovikaService.instance
-        when {
-            service == null -> reply("আগে অ্যাক্সেসিবিলিটি চালু করুন (সেটআপ কার্ড দেখুন)।")
-            Providers.active(this).isEmpty() && Commands.local(said) == null ->
-                reply("একটি AI প্রোভাইডার ও key যোগ করুন।")
-            else -> {
-                reply("ঠিক আছে")
-                service.handleCommand(said)
-            }
+        if (service == null) {
+            reply("আগে অ্যাক্সেসিবিলিটি চালু করুন (সেটআপ কার্ড দেখুন)।")
+            return
         }
+        NovikaService.lastHeard = alts[0]
+        reply("ঠিক আছে")
+        service.handleCommand(alts)
     }
 
     private fun reply(message: String) {

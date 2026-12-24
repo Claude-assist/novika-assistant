@@ -2,57 +2,55 @@ package com.novika.assistant
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
-import android.content.BroadcastReceiver
+import android.app.SearchManager
 import android.content.Context
-import android.content.IntentFilter
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
-import android.media.AudioAttributes
 import android.media.AudioManager
-import android.media.AudioPlaybackConfiguration
-import android.os.SystemClock
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
-import android.os.PowerManager
-import android.provider.AlarmClock
-import android.provider.Settings
-import android.speech.tts.UtteranceProgressListener
-import java.util.Calendar
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.provider.AlarmClock
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.telephony.SmsManager
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
-/** স্ক্রিন পড়া, ট্যাপ/টাইপ, ভাসমান মাইক বাটন, ওভারলে ও কথা বলা — সবই এখানে। */
+/** স্ক্রিন পড়া, ট্যাপ/টাইপ, ভাসমান মাইক বাটন, ওভারলে, কথা বলা এবং AI ছাড়া কমান্ড চালানো — সবই এখানে। */
 class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     class Snapshot(
         val pkg: String,
         val text: String,
         private val nodes: List<AccessibilityNodeInfo>,
-        private val labels: List<String>
+        private val labels: List<String>,
+        val texts: List<String> = labels
     ) {
         fun node(id: Int): AccessibilityNodeInfo? = nodes.getOrNull(id)
         fun label(id: Int): String = labels.getOrElse(id) { "" }
@@ -60,7 +58,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     companion object {
-        @Volatile var autoStatus = "বন্ধ"
         @Volatile var lastHeard = ""
         @Volatile var instance: NovikaService? = null
 
@@ -71,6 +68,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         )
         private const val ACCENT = 0xFF6C63FF.toInt()
         private const val RECORDING = 0xFFE5484D.toInt()
+        private val SEARCH_RE = Regex("search|find|খুঁজ|খোঁজ|সার্চ|খুজ", RegexOption.IGNORE_CASE)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -81,38 +79,11 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var statusView: TextView? = null
     private var buttonRow: LinearLayout? = null
     private var bubble: TextView? = null
-    private var recognizer: SpeechRecognizer? = null
-    private var listening = false
+    private var badgeView: FrameLayout? = null
     private var hideRunnable: Runnable? = null
 
-    // সবসময় শোনা
-    private var autoOnPref = false
-    private var screenOn = true
-    private var ttsPause = false
-    private var manualPause = false
-    private var holdPause = false
-    private var autoRecognizer: SpeechRecognizer? = null
-    @Volatile private var autoRunning = false
-    private var conversationUntil = 0L
-    private val mutedByUs = HashSet<Int>()
-    private var mediaActive = false
-    private var quickFails = 0
-    private var lastStart = 0L
-    private val playbackCb = object : AudioManager.AudioPlaybackCallback() {
-        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            mediaActive = configs.orEmpty().any {
-                val u = it.audioAttributes.usage
-                u == AudioAttributes.USAGE_MEDIA || u == AudioAttributes.USAGE_GAME || u == AudioAttributes.USAGE_UNKNOWN
-            }
-            applyMute()
-        }
-    }
-    private val screenReceiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            screenOn = i.action == Intent.ACTION_SCREEN_ON
-            syncAuto()
-        }
-    }
+    @Volatile private var numbered: List<AccessibilityNodeInfo> = emptyList()
+    @Volatile private var numberedAt = 0L
 
     @Volatile var current: Agent? = null
     @Volatile private var stopCounter = 0
@@ -125,12 +96,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     override fun onServiceConnected() {
         instance = this
         tts = TextToSpeech(this, this)
-        screenOn = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
-        val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF) }
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(screenReceiver, f, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(screenReceiver, f)
-        runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).registerAudioPlaybackCallback(playbackCb, main) }
-        main.post { buildOverlay(); refreshBubble(); refreshAuto() }
+        main.post { buildOverlay(); refreshBubble() }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
@@ -140,17 +106,11 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         instance = null
         current = null
         pendingAsk?.countDown()
-        runCatching { unregisterReceiver(screenReceiver) }
-        runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).unregisterAudioPlaybackCallback(playbackCb) }
-        autoOnPref = false
-        applyMute()
         main.post {
-            autoOnPref = false
-            autoRecognizer?.destroy()
-            recognizer?.destroy()
             val wm = getSystemService(WINDOW_SERVICE) as WindowManager
             box?.let { runCatching { wm.removeView(it) } }
             bubble?.let { runCatching { wm.removeView(it) } }
+            badgeView?.let { runCatching { wm.removeView(it) } }
         }
         tts?.shutdown()
         super.onDestroy()
@@ -159,43 +119,121 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) return
         ttsReady = tts?.setLanguage(Locale("bn", "BD"))?.let { it >= TextToSpeech.LANG_AVAILABLE } ?: false
-        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { main.post { ttsPause = false; syncAuto() } }
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { main.post { ttsPause = false; syncAuto() } }
-            override fun onStop(utteranceId: String?, interrupted: Boolean) { main.post { ttsPause = false; syncAuto() } }
-        })
+    }
+
+    // ---------------- ভয়েস (মাইক বাটন চাপলে) ----------------
+
+    /** ভাসমান মাইক বা অ্যাপের মাইক: Google-এর ভয়েস ডায়ালগ খুলে কথা নেয়। */
+    fun startVoice() {
+        tts?.stop()
+        showBox("শুনছি… বলুন")
+        setButtons(emptyList())
+        (bubble?.background as? GradientDrawable)?.setColor(RECORDING)
+        val ok = runCatching {
+            startActivity(
+                Intent(this, VoiceActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            )
+        }.isSuccess
+        if (!ok) voiceError("মাইক খোলা গেল না। নোভিকা অ্যাপ খুলে টাইপ করে কমান্ড দিন।")
+    }
+
+    fun voiceError(message: String) {
+        main.post { (bubble?.background as? GradientDrawable)?.setColor(ACCENT) }
+        flash(message)
+    }
+
+    /** ভয়েসের ফল (একাধিক সম্ভাব্য বাক্য) */
+    fun voiceResult(alts: List<String>) {
+        main.post { (bubble?.background as? GradientDrawable)?.setColor(ACCENT) }
+        val list = alts.map { it.trim() }.filter { it.isNotEmpty() }
+        if (list.isEmpty()) {
+            flash("শুনতে পাইনি। মাইক আবার চাপুন।")
+            return
+        }
+        lastHeard = list[0]
+        val asking = pendingAsk
+        val answer = pendingAnswer
+        if (asking != null && answer != null) {
+            answer.set(list.firstOrNull { Commands.isYes(it) } ?: list[0])
+            asking.countDown()
+            return
+        }
+        showBox("“${list[0]}”")
+        // ডায়ালগ বন্ধ হয়ে আগের অ্যাপ স্ক্রিনে ফিরতে একটু সময় দিই
+        main.postDelayed({ handleCommand(list) }, 650)
     }
 
     // ---------------- কমান্ড ও কাজ ----------------
 
-    /** ভাসমান বাটন, সবসময়-শোনা বা অ্যাপ থেকে আসা যেকোনো কথা। ছোট কমান্ডে AI লাগে না। */
-    fun handleCommand(text: String) {
-        showBox("“$text”")
-        val tile = Commands.quickTile(text)
-        val local = Commands.local(text)
-        val timer = Commands.timerSeconds(text)
-        val click = Commands.clickTarget(text)
-        when {
-            Commands.isStop(text) -> stopTask()
-            tile != null -> runTile(tile.first, tile.second)
-            local != null -> if (perform(local)) hideLater(1500) else flash("এই ফোনে এটা করা গেল না")
-            timer != null -> {
-                if (setTimer(timer)) { flash("টাইমার সেট করলাম"); speak("টাইমার সেট করলাম") }
-                else flash("টাইমার সেট করা গেল না")
+    /** টাইপ করা একটি কমান্ড */
+    fun handleCommand(text: String) = handleCommand(listOf(text))
+
+    /**
+     * ধাপ: ১) AI ছাড়া ইঞ্জিন  ২) স্ক্রিনের লেখার সাথে মিলিয়ে ক্লিক  ৩) তবেই AI।
+     */
+    fun handleCommand(alts: List<String>) {
+        Thread {
+            try {
+                val apps = installedApps()
+                var cmd: Engine.Cmd? = null
+                var said = alts[0]
+                for (a in alts) {
+                    val c = Engine.parse(a, apps)
+                    if (c != null) { cmd = c; said = a; break }
+                }
+                if (cmd != null) {
+                    if (cmd != Engine.Cmd.Stop) status("বুঝেছি: ${Engine.describe(cmd)}")
+                    exec(cmd)
+                    return@Thread
+                }
+                // স্ক্রিনের যেকোনো লেখা বললেই সেটাতে ক্লিক (AI ছাড়া)
+                for (a in alts) {
+                    if (Engine.tokens(a).size in 1..3 && clickLabel(a, 85, quiet = true)) return@Thread
+                }
+                startTask(alts[0])
+            } catch (e: Exception) {
+                flash("সমস্যা: ${e.message ?: e.javaClass.simpleName}")
             }
-            click != null -> clickByLabel(click)
-            else -> {
-                val app = Commands.openExact(text, installedApps())
-                if (app != null) {
-                    if (isBlocked(app.packageName)) flash("নিরাপত্তার জন্য এই অ্যাপ খোলা নিষেধ")
-                    else if (launch(app.packageName)) flash("${app.label} খুলছি")
-                    else flash("অ্যাপটি খোলা গেল না")
-                } else startTask(text)
+        }.start()
+    }
+
+    private fun exec(c: Engine.Cmd) {
+        when (c) {
+            Engine.Cmd.Stop -> stopTask()
+            is Engine.Cmd.Local -> if (perform(c.a)) hideLater(1500) else flash("এই ফোনে এটা করা গেল না")
+            is Engine.Cmd.Tile -> runTile(c.tile, c.want)
+            is Engine.Cmd.Timer ->
+                if (setTimer(c.seconds)) { flash("টাইমার সেট করলাম"); speak("টাইমার সেট করলাম") } else flash("টাইমার সেট করা গেল না")
+            is Engine.Cmd.Alarm -> setAlarm(c.hour, c.minute)
+            is Engine.Cmd.OpenApp -> openApp(c.app)
+            is Engine.Cmd.Click -> clickLabel(c.target, 60, quiet = false)
+            is Engine.Cmd.ClickNumber -> clickNumber(c.n)
+            Engine.Cmd.ShowNumbers -> showNumbers()
+            Engine.Cmd.HideNumbers -> { main.post { hideBadges() }; flash("নম্বর লুকালাম") }
+            is Engine.Cmd.Search -> {
+                if (doSearch(c.query, c.app)) flash("সার্চ করলাম: ${c.query}")
             }
+            is Engine.Cmd.Play -> doPlay(c.title, c.app)
+            is Engine.Cmd.Type -> typeFocused(c.text)
+            Engine.Cmd.Clear -> typeFocused("")
+            Engine.Cmd.Copy -> editAction(AccessibilityNodeInfo.ACTION_COPY, "কপি করলাম")
+            Engine.Cmd.Paste -> editAction(AccessibilityNodeInfo.ACTION_PASTE, "পেস্ট করলাম")
+            Engine.Cmd.SelectAll -> selectAll()
+            Engine.Cmd.Enter -> pressEnterFocused()
+            is Engine.Cmd.Media -> mediaKey(c.key)
+            is Engine.Cmd.Call -> doCall(c.who)
+            is Engine.Cmd.Message -> doMessage(c)
+            is Engine.Cmd.Web -> webSearch(c.query)
+            is Engine.Cmd.Navigate -> navigate(c.place)
+            is Engine.Cmd.Brightness -> setBrightness(c)
+            is Engine.Cmd.Ringer -> setRinger(c.mode)
+            is Engine.Cmd.Info -> info(c.text)
+            else -> {}
         }
     }
+
+    private fun has(perm: String) = checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     private fun setTimer(seconds: Int): Boolean = runCatching {
         startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
@@ -204,10 +242,28 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.isSuccess
 
+    private fun setAlarm(h: Int, m: Int) {
+        val ok = runCatching {
+            startActivity(Intent(AlarmClock.ACTION_SET_ALARM)
+                .putExtra(AlarmClock.EXTRA_HOUR, h)
+                .putExtra(AlarmClock.EXTRA_MINUTES, m)
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (ok) info("অ্যালার্ম ${Commands.bn(h)}:${"%02d".format(m).map { if (it in '0'..'9') ('০' + (it - '0')) else it }.joinToString("")} এ সেট করলাম")
+        else flash("অ্যালার্ম সেট করা গেল না")
+    }
+
+    private fun openApp(app: Commands.App) {
+        if (isBlocked(app.packageName)) flash("নিরাপত্তার জন্য এই অ্যাপ খোলা নিষেধ")
+        else if (launch(app.packageName)) flash("${app.label} খুলছি")
+        else flash("অ্যাপটি খোলা গেল না")
+    }
+
     /**
      * ঝুঁকির বাটনের আগে:
-     *  • টাকা/ডিলিট → সবসময় জিজ্ঞেস (হ্যাঁ/না বললেই হয়, স্ক্রিনে চাপতে হয় না)
-     *  • পাঠানো/পোস্ট → ডিফল্টে জিজ্ঞেস ছাড়াই ৩ সেকেন্ড দেখায় ("থামো" বললে থামে); সেটিংসে চাইলে জিজ্ঞেস করবে
+     *  • টাকা/ডিলিট → সবসময় জিজ্ঞেস (হ্যাঁ/না বললেই হয়)
+     *  • পাঠানো/পোস্ট → ডিফল্টে ৩ সেকেন্ড দেখায় (⏹ চাপলে বা 🎤 চেপে “থামো” বললে থামে)
      */
     fun allowAction(label: String): Boolean {
         val hard = Commands.RISKY_HARD.containsMatchIn(label)
@@ -215,32 +271,464 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (!hard && !soft) return true
         val typed = focusedText()
         val what = if (typed.isNotBlank()) "“${typed.take(100)}” — “$label”" else "“$label”"
-        if (soft && !prefs().getBoolean("askBeforeSend", false)) {
-            val mark = stopCounter
-            previewing = true
-            status("পাঠাচ্ছি: $what\nথামাতে বলুন “থামো”")
-            var left = 30
-            while (left-- > 0 && stopCounter == mark) Thread.sleep(100)
-            previewing = false
-            return stopCounter == mark
-        }
+        if (soft) return confirmSoft("চাপছি: $what")
         return Commands.isYes(ask("$what চাপব? হ্যাঁ বা না বলুন"))
     }
 
-    /** "সেন্ড চাপো" — স্ক্রিনের লেখা মিলিয়ে AI ছাড়াই চাপে */
-    private fun clickByLabel(target: String) {
-        Thread {
+    /** নরম নিশ্চিতকরণ: ৩ সেকেন্ড প্রিভিউ, থামাতে না বললে এগোয়। false = থামানো হয়েছে */
+    fun confirmSoft(what: String): Boolean {
+        if (prefs().getBoolean("askBeforeSend", false)) return Commands.isYes(ask("$what — করব? হ্যাঁ বা না বলুন"))
+        val mark = stopCounter
+        previewing = true
+        main.post {
+            showBox("$what\n৩ সেকেন্ডে হবে — থামাতে ⏹ চাপুন")
+            setButtons(listOf(stopPair()))
+        }
+        var left = 30
+        while (left-- > 0 && stopCounter == mark) Thread.sleep(100)
+        previewing = false
+        main.post { setButtons(emptyList()) }
+        return stopCounter == mark
+    }
+
+    // ---------------- স্ক্রিনের লেখা মিলিয়ে ক্লিক (AI ছাড়া) ----------------
+
+    private fun bestNode(target: String, s: Snapshot, min: Int): Int {
+        var bi = -1
+        var bs = 0
+        for (i in 0 until s.count) {
+            val node = s.node(i) ?: continue
+            if (node.isEditable) continue
+            var sc = Engine.Match.score(target, s.texts[i])
+            if (sc == 0) sc = Engine.Match.score(target, s.label(i))
+            if (sc <= 0) continue
+            sc = sc * 10 + (if (node.isClickable) 5 else 0)
+            if (sc > bs) { bs = sc; bi = i }
+        }
+        return if (bs >= min * 10) bi else -1
+    }
+
+    /** true = কাজ হয়েছে/চেষ্টা হয়েছে (আর AI-তে যাওয়া লাগবে না) */
+    private fun clickLabel(target: String, min: Int, quiet: Boolean): Boolean {
+        val s = readScreen()
+        val idx = bestNode(target, s, min)
+        val node = if (idx >= 0) s.node(idx) else null
+        if (node == null) {
+            if (!quiet) flash("“$target” স্ক্রিনে খুঁজে পাইনি")
+            return false
+        }
+        val label = s.texts[idx].ifBlank { s.label(idx) }
+        if (!allowAction(label)) { flash("বাতিল করলাম"); return true }
+        flash(if (tap(node)) "“${label.take(40)}” চাপলাম" else "চাপা গেল না")
+        return true
+    }
+
+    // ---------------- নম্বর ব্যাজ ----------------
+
+    private fun allNodes(): List<AccessibilityNodeInfo> {
+        val root = rootInActiveWindow ?: return emptyList()
+        if (isBlocked(root.packageName?.toString() ?: "")) return emptyList()
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun w(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 40 || out.size > 700 || !n.isVisibleToUser) return
+            out.add(n)
+            for (i in 0 until n.childCount) w(n.getChild(i), d + 1)
+        }
+        w(root, 0)
+        return out
+    }
+
+    private fun rectOf(n: AccessibilityNodeInfo): Rect = Rect().also { n.getBoundsInScreen(it) }
+
+    private fun clickableNodes(): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        val seen = HashSet<String>()
+        for (n in allNodes()) {
+            if (!(n.isClickable || n.isCheckable) || n.isPassword) continue
+            val r = rectOf(n)
+            if (r.width() < 24 || r.height() < 24) continue
+            if (!seen.add("${r.left},${r.top},${r.right},${r.bottom}")) continue
+            out.add(n)
+        }
+        return out.sortedWith(compareBy({ rectOf(it).top / 48 }, { rectOf(it).left })).take(50)
+    }
+
+    private fun showNumbers() {
+        val list = clickableNodes()
+        if (list.isEmpty()) { flash("স্ক্রিনে চাপার মতো কিছু পাইনি"); return }
+        numbered = list
+        numberedAt = System.currentTimeMillis()
+        main.post {
+            showBadges(list)
+            showBox("নম্বর দেখাচ্ছি — বলুন “৫ চাপো”")
+            setButtons(emptyList())
+            hideLater(6000)
+        }
+    }
+
+    private fun showBadges(list: List<AccessibilityNodeInfo>) {
+        hideBadges()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val d = resources.displayMetrics.density
+        val c = FrameLayout(this)
+        list.forEachIndexed { i, n ->
+            val r = rectOf(n)
+            val t = TextView(this).apply {
+                text = (i + 1).toString()
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding((5 * d).toInt(), (1 * d).toInt(), (5 * d).toInt(), (1 * d).toInt())
+                background = GradientDrawable().apply { setColor(0xEEE5484D.toInt()); cornerRadius = 8 * d }
+            }
+            val lp = FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT)
+            lp.leftMargin = r.left
+            lp.topMargin = r.top
+            c.addView(t, lp)
+        }
+        val wlp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        wm.addView(c, wlp)
+        badgeView = c
+        c.post {
+            val loc = IntArray(2)
+            c.getLocationOnScreen(loc)
+            for (k in 0 until c.childCount) {
+                c.getChildAt(k).translationX = -loc[0].toFloat()
+                c.getChildAt(k).translationY = -loc[1].toFloat()
+            }
+        }
+        main.postDelayed({ hideBadges() }, 30_000)
+    }
+
+    private fun hideBadges() {
+        badgeView?.let {
+            runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
+        }
+        badgeView = null
+    }
+
+    private fun clickNumber(n: Int) {
+        val fresh = System.currentTimeMillis() - numberedAt < 60_000 && numbered.isNotEmpty()
+        val list = if (fresh) numbered else clickableNodes()
+        val node = list.getOrNull(n - 1)
+        if (node == null) { flash("${Commands.bn(n)} নম্বর পাইনি। আগে বলুন “নম্বর দেখাও”"); return }
+        val label = (node.text ?: node.contentDescription ?: "").toString()
+        main.post { hideBadges() }
+        if (!allowAction(label)) { flash("বাতিল করলাম"); return }
+        flash(if (tap(node)) "${Commands.bn(n)} নম্বর চাপলাম" else "চাপা গেল না")
+    }
+
+    // ---------------- সার্চ ও প্লে ----------------
+
+    private fun waitForPkg(pkg: String, ms: Long): Boolean {
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            if (rootInActiveWindow?.packageName?.toString() == pkg) return true
+            Thread.sleep(250)
+        }
+        return false
+    }
+
+    private fun openAndWait(app: Commands.App): Boolean {
+        if (isBlocked(app.packageName)) { flash("নিরাপত্তার জন্য এই অ্যাপ খোলা নিষেধ"); return false }
+        if (!launch(app.packageName)) { flash("${app.label} খোলা গেল না"); return false }
+        waitForPkg(app.packageName, 7000)
+        Thread.sleep(1500)
+        return true
+    }
+
+    private fun findSearchField(): AccessibilityNodeInfo? {
+        val eds = allNodes().filter { it.isEditable && !it.isPassword }
+        if (eds.isEmpty()) return null
+        eds.firstOrNull { SEARCH_RE.containsMatchIn(fullLabel(it)) }?.let { return it }
+        return eds.singleOrNull()
+    }
+
+    private fun findSearchIcon(): AccessibilityNodeInfo? {
+        for (n in allNodes()) {
+            if (n.isEditable) continue
+            val l = Engine.norm(fullLabel(n))
+            if (l.isEmpty() || l.length > 24) continue
+            val first = l.split(" ").first()
+            if (first == "search" || first == "সার্চ" || first == "খুঁজুন" || first == "find") return n
+        }
+        return null
+    }
+
+    private fun imeKey(): AccessibilityNodeInfo? {
+        val w = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return null
+        val root = w.root ?: return null
+        var found: AccessibilityNodeInfo? = null
+        fun visit(n: AccessibilityNodeInfo?, d: Int) {
+            if (n == null || d > 25 || found != null) return
+            val l = Engine.norm(fullLabel(n))
+            if (l in setOf("search", "go", "enter", "done", "send", "সার্চ", "খুঁজুন", "এন্টার", "যান")) { found = n; return }
+            for (i in 0 until n.childCount) visit(n.getChild(i), d + 1)
+        }
+        visit(root, 0)
+        return found
+    }
+
+    private fun submitSearch(field: AccessibilityNodeInfo) {
+        val k = imeKey()
+        if (k != null) { tap(k); return }
+        if (!pressEnter(field)) {
+            // শেষ চেষ্টা: কীবোর্ড ছাড়া এন্টার-বাটন না পেলে ফোকাসড ঘরে এন্টার
+            focusedNode()?.let { pressEnter(it) }
+        }
+    }
+
+    /** সার্চ বক্সে লিখে সার্চ। app থাকলে আগে সেটা খোলে। */
+    private fun doSearch(query: String, app: Commands.App?): Boolean {
+        if (app != null && !openAndWait(app)) return false
+        var field = findSearchField()
+        if (field == null) {
+            findSearchIcon()?.let { tap(it); Thread.sleep(1000) }
+            field = findSearchField()
+        }
+        if (field == null) {
+            if (app == null) { webSearch(query); return false }
+            flash("${app.label}-এ সার্চ বক্স পাইনি")
+            return false
+        }
+        tap(field)
+        Thread.sleep(300)
+        if (!typeText(field, query)) { flash("লেখা গেল না"); return false }
+        Thread.sleep(600)
+        submitSearch(field)
+        return true
+    }
+
+    private fun tapMatchingTitle(title: String): Boolean {
+        val s = readScreen()
+        val idx = Engine.Match.bestTitle(title, s.texts.mapIndexed { i, t -> if (s.node(i)?.isEditable == true) "" else t })
+        val node = if (idx >= 0) s.node(idx) else null
+        return node != null && tap(node)
+    }
+
+    private fun tapFirstResult(): Boolean {
+        val s = readScreen()
+        for (i in 0 until s.count) {
+            val n = s.node(i) ?: continue
+            if (n.isEditable || !n.isClickable) continue
+            if (s.texts[i].length >= 25) return tap(n)
+        }
+        return false
+    }
+
+    private fun doPlay(title: String, app: Commands.App?) {
+        if (app == null && tapMatchingTitle(title)) { flash("“$title” চালালাম"); return }
+        val target = app ?: Engine.resolveApp("youtube", installedApps(), fuzzy = false)
+        if (target == null) { flash("প্লে করার অ্যাপ পেলাম না"); return }
+        if (app != null && tapMatchingTitle(title) && rootInActiveWindow?.packageName?.toString() == app.packageName) {
+            flash("“$title” চালালাম"); return
+        }
+        if (!doSearch(title, target)) return
+        Thread.sleep(2500)
+        var done = false
+        for (k in 0 until 4) {
+            if (tapMatchingTitle(title)) { done = true; break }
+            Thread.sleep(1200)
+        }
+        if (done) flash("“$title” চালালাম")
+        else if (tapFirstResult()) flash("প্রথম ফলাফল চালালাম")
+        else flash("“$title” খুঁজে পাইনি")
+    }
+
+    // ---------------- লেখা/সম্পাদনা ----------------
+
+    private fun focusedNode(): AccessibilityNodeInfo? =
+        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: allNodes().firstOrNull { it.isEditable && it.isFocused }
+
+    private fun editTarget(): AccessibilityNodeInfo? =
+        focusedNode() ?: allNodes().filter { it.isEditable && !it.isPassword }.singleOrNull()
+
+    private fun typeFocused(text: String) {
+        val n = editTarget()
+        if (n == null) { flash("লেখার ঘর পাইনি। আগে ঘরে একবার চাপুন"); return }
+        flash(if (typeText(n, text)) (if (text.isEmpty()) "লেখা মুছলাম" else "লিখলাম") else "লেখা গেল না")
+    }
+
+    private fun editAction(action: Int, ok: String) {
+        val n = editTarget()
+        if (n == null) { flash("লেখার ঘর পাইনি"); return }
+        flash(if (n.performAction(action)) ok else "হলো না")
+    }
+
+    private fun selectAll() {
+        val n = editTarget()
+        if (n == null) { flash("লেখার ঘর পাইনি"); return }
+        val len = n.text?.length ?: 0
+        val args = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+        }
+        flash(if (n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)) "সব সিলেক্ট করলাম" else "হলো না")
+    }
+
+    private fun pressEnterFocused() {
+        val n = editTarget()
+        val k = imeKey()
+        when {
+            k != null -> { tap(k); flash("এন্টার চাপলাম") }
+            n != null && pressEnter(n) -> flash("এন্টার চাপলাম")
+            else -> flash("এন্টার চাপা গেল না")
+        }
+    }
+
+    // ---------------- মিডিয়া, কল, মেসেজ, ওয়েব, নেভিগেশন ----------------
+
+    private fun mediaKey(key: String) {
+        val code = when (key) {
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        }
+        val ok = runCatching {
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }.isSuccess
+        flash(if (ok) "হয়েছে" else "মিডিয়া কন্ট্রোল কাজ করল না")
+    }
+
+    private fun resolveNumber(who: String): Contacts.C? {
+        val digits = who.map { if (it in '০'..'৯') ('0' + (it - '০')) else it }.filter { it.isDigit() }
+        if (digits.length >= 7) return Contacts.C(who, digits)
+        return Contacts.find(this, who)
+    }
+
+    private fun contactHelp(who: String) {
+        if (!Contacts.allowed(this)) flash("কন্টাক্টে “$who” খুঁজতে অনুমতি লাগবে: নোভিকা অ্যাপ → সেটআপ → কন্টাক্ট অনুমতি")
+        else flash("কন্টাক্টে “$who” পাইনি")
+    }
+
+    private fun doCall(who: String) {
+        val c = resolveNumber(who)
+        if (c == null) { contactHelp(who); return }
+        if (!confirmSoft("কল করছি: ${c.name} (${c.number})")) { flash("বাতিল করলাম"); return }
+        val uri = Uri.parse("tel:" + Uri.encode(c.number))
+        val action = if (has(android.Manifest.permission.CALL_PHONE)) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val ok = runCatching { startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        if (!ok) flash("কল করা গেল না")
+    }
+
+    private fun doMessage(m: Engine.Cmd.Message) {
+        val c = resolveNumber(m.who)
+        if (c == null) {
+            if (Providers.active(this).isNotEmpty() && !Contacts.allowed(this)) {
+                startTask("WhatsApp খুলে “${m.who}” কে এই মেসেজ পাঠাও: ${m.text}")
+            } else contactHelp(m.who)
+            return
+        }
+        if (!confirmSoft("পাঠাচ্ছি → ${c.name}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
+        if (m.sms) sendSms(c, m.text) else sendWhatsApp(c, m.text)
+    }
+
+    private fun sendSms(c: Contacts.C, text: String) {
+        if (has(android.Manifest.permission.SEND_SMS)) {
+            val ok = runCatching {
+                val sm = if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java) else @Suppress("DEPRECATION") SmsManager.getDefault()
+                sm.sendMultipartTextMessage(c.number, null, sm.divideMessage(text), null, null)
+            }.isSuccess
+            info(if (ok) "${c.name}-কে এসএমএস পাঠালাম" else "এসএমএস পাঠানো গেল না")
+            return
+        }
+        val ok = runCatching {
+            startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(c.number)))
+                .putExtra("sms_body", text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (!ok) { flash("এসএমএস অ্যাপ খোলা গেল না"); return }
+        Thread.sleep(2500)
+        if (!tapSendButton()) flash("সেন্ড বাটন পাইনি, নিজে চাপুন")
+    }
+
+    private fun tapSendButton(): Boolean {
+        for (k in 0 until 7) {
             val s = readScreen()
-            val t = target.lowercase().replace(" ", "")
-            val labels = (0 until s.count).map { s.label(it).lowercase().replace(" ", "") }
-            var idx = labels.indexOfFirst { it == t }
-            if (idx < 0) idx = labels.indexOfFirst { it.isNotEmpty() && (it.contains(t) || t.contains(it) && it.length >= 3) }
-            val node = if (idx >= 0) s.node(idx) else null
-            if (node == null) { flash("“$target” স্ক্রিনে খুঁজে পাইনি"); return@Thread }
-            val label = s.label(idx)
-            if (!allowAction(label)) { flash("বাতিল করলাম"); return@Thread }
-            flash(if (tap(node)) "“$label” চাপলাম" else "চাপা গেল না")
-        }.start()
+            for (i in 0 until s.count) {
+                val n = s.node(i) ?: continue
+                if (n.isEditable) continue
+                val l = Engine.norm(s.texts[i])
+                if ((l == "send" || l == "পাঠান" || l.startsWith("send ") || l == "সেন্ড") && (n.isClickable || n.parent?.isClickable == true)) {
+                    return tap(n)
+                }
+            }
+            Thread.sleep(700)
+        }
+        return false
+    }
+
+    private fun sendWhatsApp(c: Contacts.C, text: String) {
+        val installed = installedApps().map { it.packageName }
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { it in installed }
+        if (pkg == null) { flash("WhatsApp ইনস্টল নেই"); return }
+        val uri = Uri.parse("https://wa.me/${Contacts.intl(c.number)}?text=" + Uri.encode(text))
+        val ok = runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (!ok) { flash("WhatsApp খোলা গেল না"); return }
+        waitForPkg(pkg, 8000)
+        Thread.sleep(1800)
+        flash(if (tapSendButton()) "${c.name}-কে পাঠালাম" else "সেন্ড বাটন পাইনি, নিজে চাপুন")
+    }
+
+    private fun webSearch(q: String) {
+        val ok = runCatching {
+            startActivity(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess || runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        flash(if (ok) "গুগলে সার্চ: $q" else "ওয়েব সার্চ করা গেল না")
+    }
+
+    private fun navigate(place: String) {
+        val ok = runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(place)))
+                .setPackage("com.google.android.apps.maps").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess || runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        flash(if (ok) "$place-এর রাস্তা খুলছি" else "ম্যাপ খোলা গেল না")
+    }
+
+    private fun setBrightness(b: Engine.Cmd.Brightness) {
+        if (!Settings.System.canWrite(this)) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            flash("ব্রাইটনেস বদলাতে নোভিকাকে অনুমতি দিন, তারপর আবার বলুন")
+            return
+        }
+        val ok = runCatching {
+            val cr = contentResolver
+            val cur = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val v = (b.absPct?.let { it * 255 / 100 } ?: (cur + b.deltaPct * 255 / 100)).coerceIn(1, 255)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, v)
+        }.isSuccess
+        flash(if (ok) "ব্রাইটনেস ঠিক করলাম" else "ব্রাইটনেস বদলানো গেল না")
+    }
+
+    private fun setRinger(mode: String) {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        val m = when (mode) {
+            "silent" -> AudioManager.RINGER_MODE_SILENT
+            "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
+            else -> AudioManager.RINGER_MODE_NORMAL
+        }
+        val ok = runCatching { am.ringerMode = m }.isSuccess
+        if (ok) info(when (mode) { "silent" -> "সাইলেন্ট করলাম"; "vibrate" -> "ভাইব্রেট মোড করলাম"; else -> "নরমাল মোড করলাম" })
+        else if (mode == "silent") exec(Engine.Cmd.Tile(Commands.TILES.first { it.key == "dnd" }, true))
+        else flash("রিংগার মোড বদলানো গেল না")
     }
 
     // ---------------- কুইক সেটিংস টাইল ----------------
@@ -337,20 +825,24 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         }.start()
     }
 
+    // ---------------- AI কাজ ----------------
+
     fun startTask(task: String) {
         if (Providers.active(this).isEmpty()) {
-            finishTask("আগে অ্যাপ খুলে একটি AI প্রোভাইডার ও key যোগ করুন।")
+            finishTask("এটা আমি নিজে বুঝতে পারিনি। জটিল কাজের জন্য আগে অ্যাপ খুলে একটি AI প্রোভাইডার ও key যোগ করুন।")
             return
         }
         current = null
         pendingAsk?.countDown()
         // অ্যাপের নাম কমান্ডে থাকলে AI-কে জিজ্ঞেস না করেই আগে খুলে দিই (একটি অনুরোধ বাঁচে)
-        val pre = Commands.leadingApp(task, installedApps())?.takeIf { !isBlocked(it.packageName) }
+        val apps = installedApps()
+        val pre = (Commands.leadingApp(task, apps) ?: Engine.tokens(task).firstNotNullOfOrNull { Engine.resolveApp(it, apps, fuzzy = false) })
+            ?.takeIf { !isBlocked(it.packageName) }
         val opened = if (pre != null && launch(pre.packageName)) pre.label else null
         val agent = Agent(this, task, opened)
         current = agent
         main.post {
-            showBox("কাজ শুরু করছি…")
+            showBox("AI-কে কাজ দিচ্ছি…")
             setButtons(listOf(stopPair()))
         }
         Thread { agent.run() }.start()
@@ -360,13 +852,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         stopCounter++
         current = null
         pendingAsk?.countDown()
-        recognizer?.cancel()
         tts?.stop()
+        main.post { hideBadges() }
         finishTask("থামালাম।")
     }
 
     fun status(text: String) {
-        main.post { statusView?.text = text }
+        main.post { showBox(text) }
     }
 
     fun finishTask(message: String) {
@@ -382,30 +874,26 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         main.post {
             showBox(message)
             setButtons(emptyList())
-            hideLater(2000)
+            hideLater(2600)
         }
     }
 
     private fun hideLater(ms: Long) {
-        hideRunnable?.let { main.removeCallbacks(it) }
-        val r = Runnable { if (current == null && pendingAsk == null && !listening) box?.visibility = View.GONE }
-        hideRunnable = r
-        main.postDelayed(r, ms)
+        main.post {
+            hideRunnable?.let { main.removeCallbacks(it) }
+            val r = Runnable { if (current == null && pendingAsk == null && !previewing) box?.visibility = View.GONE }
+            hideRunnable = r
+            main.postDelayed(r, ms)
+        }
     }
 
     fun speak(text: String) {
-        main.post {
-            if (ttsReady) {
-                ttsPause = true
-                syncAuto()
-                tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "novika")
-            }
-        }
+        main.post { if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "novika") }
     }
 
     // ---------------- ব্যবহারকারীকে জিজ্ঞেস ----------------
 
-    /** হ্যাঁ/না বাটন বা মাইক দিয়ে উত্তর নেয়। এজেন্ট থ্রেড থেকে ডাকতে হবে। */
+    /** হ্যাঁ/না বাটন বা মাইক দিয়ে উত্তর নেয়। কাজের থ্রেড থেকে ডাকতে হবে। */
     fun ask(question: String): String {
         val latch = CountDownLatch(1)
         val answer = AtomicReference("উত্তর পাওয়া যায়নি")
@@ -417,7 +905,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             setButtons(listOf(
                 "হ্যাঁ" to { answer.set("হ্যাঁ"); latch.countDown() },
                 "না" to { answer.set("না"); latch.countDown() },
-                "🎤 বলুন" to { onBubbleTap() },
+                "🎤 বলুন" to { startVoice() },
                 stopPair()
             ))
         }
@@ -426,69 +914,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         pendingAnswer = null
         main.post { setButtons(listOf(stopPair())) }
         return answer.get()
-    }
-
-    private fun listenOnce(onText: (String) -> Unit) {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            showBox("কথা শোনার সার্ভিস নেই।")
-            return
-        }
-        recognizer?.destroy()
-        manualPause = true
-        syncAuto()
-        val r = SpeechRecognizer.createSpeechRecognizer(this)
-        recognizer = r
-        showBox("শুনছি…")
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { setListening(true) }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onError(error: Int) {
-                setListening(false)
-                val msg = if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
-                    "মাইকের অনুমতি দিন: Settings → Apps → নোভিকা → Permissions"
-                else "শুনতে পাইনি। মাইক বাটন আবার চাপুন।"
-                showBox(msg)
-                hideLater(3000)
-            }
-            override fun onResults(results: Bundle?) {
-                setListening(false)
-                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (t != null) onText(t) else { showBox("শুনতে পাইনি।"); hideLater(2500) }
-            }
-        })
-        r.startListening(
-            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-        )
-    }
-
-    private fun setListening(on: Boolean) {
-        listening = on
-        if (!on) { manualPause = false; syncAuto() }
-        (bubble?.background as? GradientDrawable)?.setColor(if (on) RECORDING else ACCENT)
-    }
-
-    private fun onBubbleTap() {
-        if (listening) {
-            recognizer?.cancel()
-            setListening(false)
-            hideLater(500)
-            return
-        }
-        tts?.stop()
-        val asking = pendingAsk
-        val answer = pendingAnswer
-        if (asking != null && answer != null) {
-            listenOnce { t -> answer.set(t); asking.countDown() }
-        } else {
-            listenOnce { t -> handleCommand(t) }
-        }
     }
 
     // ---------------- ওভারলে ----------------
@@ -534,15 +959,15 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun buildBubble(wm: WindowManager, density: Float) {
-        val size = (56 * density).toInt()
+        val size = (60 * density).toInt()
         val m = resources.displayMetrics
         val v = TextView(this).apply {
             text = "🎤"
-            textSize = 24f
+            textSize = 26f
             gravity = Gravity.CENTER
-            alpha = 0.92f
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT) }
-            elevation = 8f
+            alpha = 0.95f
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(ACCENT); setStroke((3 * density).toInt(), 0x88FFFFFF.toInt()) }
+            elevation = 10f
         }
         val lp = WindowManager.LayoutParams(
             size, size,
@@ -573,8 +998,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragged) prefs().edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
-                    else if (e.eventTime - e.downTime > 700) toggleAlways()
-                    else onBubbleTap()
+                    else startVoice()
                     true
                 }
                 else -> false
@@ -585,22 +1009,16 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         bubble = v
     }
 
-    /** বাটন ১ সেকেন্ড চেপে ধরলে "সবসময় শোনা" চালু/বন্ধ */
-    private fun toggleAlways() {
-        val now = !prefs().getBoolean("always", true)
-        prefs().edit().putBoolean("always", now).apply()
-        refreshAuto()
-        flash(if (now) "সবসময় শোনা চালু" else "সবসময় শোনা বন্ধ")
-    }
-
     /** সেটিংসে চালু/বন্ধ বদলালে ডাকা হয় */
     fun refreshBubble() {
         main.post { bubble?.visibility = if (prefs().getBoolean("bubble", true)) View.VISIBLE else View.GONE }
     }
 
     private fun showBox(text: String) {
-        statusView?.text = text
-        box?.visibility = View.VISIBLE
+        main.post {
+            statusView?.text = text
+            box?.visibility = View.VISIBLE
+        }
     }
 
     private fun setButtons(items: List<Pair<String, () -> Unit>>) {
@@ -634,6 +1052,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val list = ArrayList<AccessibilityNodeInfo>()
         walk(root, 0, list)
         val labels = list.map { labelOf(it) }
+        val texts = list.map { fullLabel(it) }
         val sb = StringBuilder("অ্যাপ: $pkg\n")
         list.forEachIndexed { i, n ->
             val kind = when {
@@ -646,7 +1065,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             sb.append("[").append(i).append("] ").append(kind).append(" \"").append(labels[i]).append("\"").append(flags).append("\n")
         }
         if (list.isEmpty()) sb.append("(স্ক্রিনে কিছু পাওয়া যায়নি)")
-        return Snapshot(pkg, sb.toString(), list, labels)
+        return Snapshot(pkg, sb.toString(), list, labels, texts)
     }
 
     private fun labelOf(n: AccessibilityNodeInfo): String {
@@ -658,8 +1077,16 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         return raw.replace("\n", " ").replace("\"", "'").trim().take(70)
     }
 
+    /** মেলানোর জন্য পুরো লেখা (টেক্সট + বর্ণনা + হিন্ট), ২৫০ অক্ষর পর্যন্ত */
+    private fun fullLabel(n: AccessibilityNodeInfo): String {
+        if (n.isPassword) return ""
+        val parts = listOfNotNull(n.text?.toString(), n.contentDescription?.toString(), n.hintText?.toString())
+            .filter { it.isNotBlank() }.distinct()
+        return parts.joinToString(" ").replace("\n", " ").trim().take(250)
+    }
+
     private fun walk(n: AccessibilityNodeInfo?, depth: Int, out: MutableList<AccessibilityNodeInfo>) {
-        if (n == null || out.size >= 120 || depth > 40 || !n.isVisibleToUser) return
+        if (n == null || out.size >= 200 || depth > 40 || !n.isVisibleToUser) return
         if (n.isClickable || n.isEditable || n.isScrollable || n.isCheckable || labelOf(n).isNotEmpty()) out.add(n)
         for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1, out)
     }
@@ -792,146 +1219,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val months = listOf("জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর")
         val days = listOf("রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার")
         return "আজ ${days[c.get(Calendar.DAY_OF_WEEK) - 1]}, ${Commands.bn(c.get(Calendar.DAY_OF_MONTH))} ${months[c.get(Calendar.MONTH)]} ${Commands.bn(c.get(Calendar.YEAR))}"
-    }
-
-    // ---------------- সবসময় শোনা ("নোভিকা …") ----------------
-
-    private fun autoWanted() = autoOnPref && screenOn && !ttsPause && !manualPause && !holdPause
-
-    fun refreshAuto() {
-        main.post {
-            autoOnPref = prefs().getBoolean("always", true) &&
-                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            syncAuto()
-        }
-    }
-
-    /** অ্যাপের নিজের মাইক ব্যবহারের সময় সাময়িক থামাতে */
-    fun autoHold(hold: Boolean) {
-        main.post { holdPause = hold; syncAuto() }
-    }
-
-    private fun syncAuto() {
-        if (autoWanted()) {
-            if (!autoRunning) main.postDelayed({ autoStart() }, 400)
-        } else if (autoRunning || autoRecognizer != null) {
-            runCatching { autoRecognizer?.cancel(); autoRecognizer?.destroy() }
-            autoRecognizer = null
-            autoRunning = false
-        }
-        if (!autoOnPref) autoStatus = "বন্ধ"
-        applyMute()
-    }
-
-    private fun scheduleAuto(ms: Long) { main.postDelayed({ autoStart() }, ms) }
-
-    /**
-     * Google-এর "টং" শব্দ থামাতে: সবসময় শোনার সময় (এবং কোনো মিডিয়া না চললে) মিউজিক ও সিস্টেম স্ট্রিম মিউট রাখি।
-     * ভিডিও/গান শুরু হলে বা নোভিকা কথা বললে সঙ্গে সঙ্গে আনমিউট হয়।
-     */
-    private fun applyMute() {
-        runCatching {
-            val am = getSystemService(AUDIO_SERVICE) as AudioManager
-            val want = autoWanted() && !mediaActive && !ttsPause
-            for (st in listOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM)) {
-                if (want && st !in mutedByUs && !am.isStreamMute(st)) {
-                    if (runCatching { am.adjustStreamVolume(st, AudioManager.ADJUST_MUTE, 0) }.isSuccess) mutedByUs.add(st)
-                } else if (!want && st in mutedByUs) {
-                    runCatching { am.adjustStreamVolume(st, AudioManager.ADJUST_UNMUTE, 0) }
-                    mutedByUs.remove(st)
-                }
-            }
-        }
-    }
-
-    private fun errName(e: Int) = when (e) {
-        1 -> "নেটওয়ার্ক টাইমআউট"; 2 -> "নেটওয়ার্ক সমস্যা"; 3 -> "অডিও সমস্যা"; 4 -> "সার্ভার সমস্যা"
-        5 -> "ক্লায়েন্ট"; 6 -> "কথা শোনা যায়নি"; 7 -> "বোঝা যায়নি"; 8 -> "সার্ভিস ব্যস্ত"
-        9 -> "মাইকের অনুমতি নেই"; 10 -> "অনুরোধ বেশি"; 11 -> "সার্ভিস বন্ধ"; 12 -> "ভাষা সমর্থিত নয়"
-        13 -> "ভাষা প্যাক নেই"; else -> "অজানা"
-    }
-
-    private fun stopAlways(reason: String) {
-        autoOnPref = false
-        prefs().edit().putBoolean("always", false).apply()
-        autoStatus = reason
-        syncAuto()
-        flash(reason)
-    }
-
-    private fun autoStart() {
-        if (!autoWanted() || autoRunning) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            stopAlways("কথা শোনার সার্ভিস নেই। Google অ্যাপ ও Speech Services আপডেট করুন।")
-            return
-        }
-        runCatching { autoRecognizer?.destroy() }
-        val r = SpeechRecognizer.createSpeechRecognizer(this)
-        autoRecognizer = r
-        autoRunning = true
-        lastStart = SystemClock.elapsedRealtime()
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { autoStatus = "শুনছি…" }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onPartialResults(partialResults: Bundle?) {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-            override fun onError(error: Int) {
-                autoRunning = false
-                val quick = SystemClock.elapsedRealtime() - lastStart < 900
-                autoStatus = "ত্রুটি $error: ${errName(error)}"
-                when {
-                    error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                        stopAlways("মাইকের অনুমতি নেই, সবসময় শোনা বন্ধ। Settings → Apps → নোভিকা → Permissions")
-                    error == 12 || error == 13 ->
-                        stopAlways("বাংলা ভাষার সমর্থন/প্যাক নেই। Google অ্যাপ → সেটিংস → ভয়েস → ভাষা থেকে বাংলা নামান। সবসময় শোনা বন্ধ করলাম।")
-                    (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || error == SpeechRecognizer.ERROR_NO_MATCH) && !quick -> {
-                        quickFails = 0
-                        scheduleAuto(250)
-                    }
-                    else -> {
-                        quickFails++
-                        if (quickFails >= 6) stopAlways("সবসময় শোনা বারবার ব্যর্থ হচ্ছে (ত্রুটি $error: ${errName(error)}), তাই বন্ধ করলাম।")
-                        else scheduleAuto(minOf(1000L shl quickFails, 20_000L))
-                    }
-                }
-            }
-            override fun onResults(results: Bundle?) {
-                autoRunning = false
-                quickFails = 0
-                val t = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!t.isNullOrBlank()) {
-                    lastHeard = t
-                    autoStatus = "শুনেছে: $t"
-                    processAuto(t)
-                }
-                scheduleAuto(250)
-            }
-        })
-        r.startListening(
-            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD")
-        )
-    }
-
-    private fun processAuto(text: String) {
-        val ask = pendingAsk
-        val ans = pendingAnswer
-        if (ask != null && ans != null) { ans.set(text); ask.countDown(); return }
-        if ((current != null || previewing) && Commands.isStop(text)) { stopTask(); return }
-        val now = System.currentTimeMillis()
-        val rest = Commands.stripWake(text) ?: (if (now < conversationUntil) text else null) ?: return
-        conversationUntil = now + 10_000
-        if (rest.isBlank()) {
-            showBox("জি, বলুন")
-            speak("জি, বলুন")
-            hideLater(4000)
-            return
-        }
-        handleCommand(rest)
     }
 
     fun installedApps(): List<Commands.App> {
