@@ -29,8 +29,12 @@ object Engine {
         object SelectAll : Cmd()
         object Enter : Cmd()
         data class Media(val key: String) : Cmd()
-        data class Call(val who: String) : Cmd()
-        data class Message(val who: String, val text: String, val sms: Boolean) : Cmd()
+        data class Call(val who: String, val app: String? = null, val video: Boolean = false) : Cmd()
+        data class Message(val who: String, val text: String, val sms: Boolean, val app: String = "whatsapp") : Cmd()
+        data class AppNav(val app: Commands.App, val target: String) : Cmd()
+        data class TimerCtl(val action: String) : Cmd()
+        object ReadScreen : Cmd()
+        object TakePhoto : Cmd()
         data class Web(val query: String) : Cmd()
         data class Navigate(val place: String) : Cmd()
         data class Brightness(val deltaPct: Int, val absPct: Int?) : Cmd()
@@ -462,32 +466,171 @@ object Engine {
         }
     }
 
+    private fun wordMap(vararg pairs: Pair<String, Int>): Map<String, Int> = pairs.associate { norm(it.first) to it.second }
+
+    private val NUMW: Map<String, Int> by lazy {
+        val m = HashMap<String, Int>()
+        val bn = listOf("এক", "দুই", "তিন", "চার", "পাঁচ", "ছয়", "সাত", "আট", "নয়", "দশ", "এগারো", "বারো", "তেরো", "চৌদ্দ", "পনেরো", "ষোলো",
+            "সতেরো", "আঠারো", "উনিশ", "বিশ", "একুশ", "বাইশ", "তেইশ", "চব্বিশ", "পঁচিশ", "ছাব্বিশ", "সাতাশ", "আটাশ", "ঊনত্রিশ", "ত্রিশ",
+            "একত্রিশ", "বত্রিশ", "তেত্রিশ", "চৌত্রিশ", "পঁয়ত্রিশ", "ছত্রিশ", "সাঁইত্রিশ", "আটত্রিশ", "ঊনচল্লিশ", "চল্লিশ",
+            "একচল্লিশ", "বিয়াল্লিশ", "তেতাল্লিশ", "চুয়াল্লিশ", "পঁয়তাল্লিশ", "ছেচল্লিশ", "সাতচল্লিশ", "আটচল্লিশ", "ঊনপঞ্চাশ", "পঞ্চাশ")
+        bn.forEachIndexed { i, w -> m[norm(w)] = i + 1 }
+        for ((w, v) in listOf("পাচ" to 5, "ছয়" to 6, "ছয়" to 6, "অ্যাট" to 8, "জিরো" to 0, "শূন্য" to 0, "zero" to 0, "ফাইব" to 5)) m[norm(w)] = v
+        val enOnes = listOf("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen",
+            "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
+        enOnes.forEachIndexed { i, w -> m[w] = i + 1 }
+        listOf("thirty" to 30, "forty" to 40, "fifty" to 50, "sixty" to 60, "seventy" to 70, "eighty" to 80, "ninety" to 90).forEach { m[it.first] = it.second }
+        val bnEn = listOf("ওয়ান", "টু", "থ্রি", "ফোর", "ফাইভ", "সিক্স", "সেভেন", "এইট", "নাইন", "টেন", "ইলেভেন", "টুয়েলভ", "থার্টিন",
+            "ফোর্টিন", "ফিফটিন", "সিক্সটিন", "সেভেনটিন", "এইটিন", "নাইনটিন", "টুয়েন্টি")
+        bnEn.forEachIndexed { i, w -> m[norm(w)] = i + 1 }
+        m["to"] = 2; m["too"] = 2; m["for"] = 4; m["ate"] = 8; m["won"] = 1
+        m
+    }
+
+    /** "৫", "five", "পাঁচ", "ফাইভ", "twenty five" → সংখ্যা */
+    fun numberFrom(t: List<String>): Int? {
+        val w = t.filter { it !in CLICK && it !in setOf("নম্বর", "নাম্বার", "number", "no", "নং", "নাম্বারটা") }
+        if (w.isEmpty() || w.size > 2) return null
+        if (w.size == 1) return w[0].toIntOrNull()?.takeIf { it in 0..99 } ?: NUMW[w[0]]
+        val a = NUMW[w[0]]
+        val b = NUMW[w[1]]
+        return if (a != null && b != null && a >= 20 && a % 10 == 0 && b in 1..9) a + b else null
+    }
+
     private fun number(t: List<String>): Cmd? {
-        val hasNum = t.any { it in setOf("নম্বর", "নাম্বার", "নম্বরগুলো", "সংখ্যা", "number", "numbers") }
+        val hasNum = t.any { it in setOf("নম্বর", "নাম্বার", "নম্বরগুলো", "নাম্বারগুলো", "সংখ্যা", "number", "numbers") }
         val digit = t.firstOrNull { it.all { c -> c.isDigit() } && it.length <= 2 }?.toIntOrNull()
         val click = t.any { it in CLICK }
         if (digit != null && (click || hasNum) && t.size <= 4) return Cmd.ClickNumber(digit)
         if (hasNum && digit == null) {
-            if (t.any { it in setOf("লুকাও", "hide", "বন্ধ", "হাইড", "off", "সরাও") }) return Cmd.HideNumbers
+            if (t.any { it in setOf("লুকাও", "hide", "বন্ধ", "হাইড", "off", "সরাও", "close", "ক্লোজ", "ক্লোস") }) return Cmd.HideNumbers
             if (t.any { it in setOf("দেখাও", "দেখান", "show", "শো", "চালু", "on", "দেখি") }) return Cmd.ShowNumbers
         }
         return null
     }
 
+    private fun timerCtl(t: List<String>): Cmd? {
+        if (t.size > 5 || t.none { it in setOf("টাইমার", "টাইমারটা", "টাইমারটি", "টাইমারটিকে", "timer") }) return null
+        if (t.any { it.all { c -> c.isDigit() } }) return null
+        fun has(vararg w: String) = t.any { it in w }
+        return when {
+            has("কতক্ষণ", "বাকি", "left", "remaining", "কত") -> Cmd.TimerCtl("status")
+            has("কন্টিনিউ", "continue", "resume", "রিজিউম", "চালু", "চালাও", "আবার", "again", "start", "শুরু") -> Cmd.TimerCtl("resume")
+            has("বন্ধ", "cancel", "বাতিল", "stop", "ডিলিট", "delete", "মুছে", "মুছো", "off", "reset", "রিসেট") -> Cmd.TimerCtl("cancel")
+            has("থামাও", "থামান", "পজ", "pause", "hold", "থামিয়ে", "থামো", "থাম") -> Cmd.TimerCtl("pause")
+            else -> null
+        }
+    }
+
+    /** শব্দ → "whatsapp" | "messenger" | null */
+    fun appKeyOf(tok: String): String? {
+        for (c in forms(tok)) {
+            val sk = skeleton(c)
+            if (c == "whatsapp" || sk == "tsp") return "whatsapp"
+            if (sk.length >= 4 && lev(sk, "msngr") <= 1) return "messenger"
+        }
+        return null
+    }
+
+    private val NAV_KEYS: Map<String, String> by lazy {
+        val m = HashMap<String, String>()
+        fun add(key: String, vararg ws: String) { for (w in ws) m[norm(w)] = key }
+        add("profile", "profile", "প্রোফাইল", "প্রফাইল")
+        add("reels", "reel", "reels", "রিল", "রিলস", "রীল", "রীলস")
+        add("notifications", "notification", "notifications", "নোটিফিকেশন", "নোটিফিকেশনগুলো")
+        add("menu", "menu", "মেনু")
+        add("post", "post", "পোস্ট")
+        add("home", "home", "হোম")
+        add("friends", "friends", "friend", "ফ্রেন্ড", "ফ্রেন্ডস", "বন্ধু")
+        add("marketplace", "marketplace", "মার্কেটপ্লেস")
+        add("watch", "watch", "ওয়াচ")
+        add("shorts", "shorts", "short", "শর্টস")
+        add("subscriptions", "subscriptions", "সাবস্ক্রিপশন", "সাবস্ক্রিপশনস")
+        add("library", "library", "লাইব্রেরি")
+        add("chats", "chats", "chat", "চ্যাট", "চ্যাটস")
+        add("status", "status", "updates", "স্ট্যাটাস", "আপডেট")
+        add("calls", "calls", "কলস")
+        add("stories", "story", "stories", "স্টোরি", "স্টোরিজ")
+        add("inbox", "inbox", "ইনবক্স")
+        m
+    }
+
+    private fun appNav(t: List<String>, installed: List<Commands.App>): Cmd? {
+        val m = appMention(t, installed) ?: return null
+        val targets = t.mapIndexedNotNull { i, w ->
+            if (i == m.first) null else forms(w).firstNotNullOfOrNull { NAV_KEYS[it] }?.let { i to it }
+        }
+        if (targets.size != 1) return null
+        val ti = targets[0].first
+        val extra = setOf("ট্যাব", "tab", "সেকশন", "section", "পেজ", "page", "যাও", "go", "to", "দেখাও", "show", "নতুন", "new", "create", "খুলো", "open", "ওপেন")
+        for ((i, w) in t.withIndex()) {
+            if (i == m.first || i == ti) continue
+            if (w in OPEN || w in FILLER || w in extra) continue
+            return null
+        }
+        return Cmd.AppNav(m.second, targets[0].second)
+    }
+
+    /** বাংলা নামের সম্ভাব্য English বানান (আকাশ → Akash, Akas, Okash…) */
+    fun latinVariants(name: String): List<String> {
+        if (name.none { it in '\u0980'..'\u09FF' }) return listOf(name)
+        val cons = mapOf(
+            'ক' to "k", 'খ' to "kh", 'গ' to "g", 'ঘ' to "gh", 'ঙ' to "ng", 'চ' to "ch", 'ছ' to "ch", 'জ' to "j", 'ঝ' to "jh",
+            'ঞ' to "n", 'ট' to "t", 'ঠ' to "th", 'ড' to "d", 'ঢ' to "dh", 'ণ' to "n", 'ত' to "t", 'থ' to "th", 'দ' to "d",
+            'ধ' to "dh", 'ন' to "n", 'প' to "p", 'ফ' to "f", 'ব' to "b", 'ভ' to "bh", 'ম' to "m", 'য' to "j", 'র' to "r",
+            'ল' to "l", 'স' to "s", 'হ' to "h", 'ৎ' to "t", 'ং' to "ng", 'ঃ' to "h"
+        )
+        val indep = mapOf('অ' to "o", 'আ' to "a", 'ই' to "i", 'ঈ' to "i", 'উ' to "u", 'ঊ' to "u", 'ঋ' to "ri", 'এ' to "e", 'ঐ' to "oi", 'ও' to "o", 'ঔ' to "ou")
+        val signs = mapOf('া' to "a", 'ি' to "i", 'ী' to "i", 'ু' to "u", 'ূ' to "u", 'ৃ' to "ri", 'ে' to "e", 'ৈ' to "oi", 'ো' to "o", 'ৌ' to "ou")
+        fun tr(word: String, inh: String, sh: String): String {
+            val sb = StringBuilder()
+            var i = 0
+            while (i < word.length) {
+                val ch = word[i]
+                val next = word.getOrNull(i + 1)
+                val c: String? = when {
+                    (ch == 'শ' || ch == 'ষ') -> sh
+                    (ch == 'ড' || ch == 'ঢ' || ch == 'য') && next == '\u09BC' -> { i++; when (ch) { 'ড' -> "r"; 'ঢ' -> "rh"; else -> "y" } }
+                    else -> cons[ch]
+                }
+                if (c != null) {
+                    sb.append(c)
+                    val n2 = word.getOrNull(i + 1)
+                    val hasSign = n2 != null && (n2 in signs || n2 == '্')
+                    if (!hasSign && i + 1 < word.length && ch != 'ং' && ch != 'ঃ') sb.append(inh)
+                } else if (ch in indep) sb.append(indep[ch])
+                else if (ch in signs) sb.append(signs[ch])
+                i++
+            }
+            return sb.toString()
+        }
+        val combos = listOf("a" to "sh", "o" to "sh", "" to "sh", "a" to "s")
+        val toks = Normalizer.normalize(name.trim(), Normalizer.Form.NFC).split(Regex("\\s+"))
+        return combos.map { (inh, sh) -> toks.joinToString(" ") { tr(it, inh, sh) } }
+            .map { it.replaceFirstChar { c -> c.uppercase() } }.distinct()
+    }
+
     private fun message(t: List<String>, said: String, installed: List<Commands.App>): Cmd? {
-        // বাংলা: "রাহিমকে (হোয়াটসঅ্যাপে) লেখো আমি আসছি"
+        // বাংলা: "রাহিমকে (হোয়াটসঅ্যাপে/মেসেঞ্জারে) লেখো আমি আসছি"
         val idx = t.indexOfFirst { it.length >= 4 && it.endsWith("কে") }
         if (idx in 0..2) {
-            val name = (t.subList(0, idx) + t[idx].removeSuffix("কে")).joinToString(" ")
-            if (t.subList(0, idx).any { it in MSG_VERBS || it in FILLER || it in OPEN }) return null
+            var app = "whatsapp"
+            val parts = ArrayList<String>()
+            for (w in t.subList(0, idx)) {
+                val ak = appKeyOf(w)
+                if (ak != null) app = ak
+                else if (w in MSG_VERBS || w in FILLER || w in OPEN) return null
+                else parts.add(w)
+            }
+            parts.add(t[idx].removeSuffix("কে"))
+            val name = parts.joinToString(" ")
             val rest = t.drop(idx + 1)
             var sms = false
             var vi = -1
             for ((k, w) in rest.withIndex()) {
-                val sk = skeleton(w)
-                if (sk == "tsp") continue                       // হোয়াটসঅ্যাপ — ডিফল্ট
-                if (sk.length >= 4 && (sk == "msngr" || lev(sk, "msngr") <= 1)) return null // মেসেঞ্জার → AI
-                if (sk == "fsbk") return null
+                val ak = appKeyOf(w)
+                if (ak != null) { app = ak; continue }
+                if (skeleton(w) == "fsbk") return null
                 if (w in setOf("এসএমএস", "sms", "টেক্সট")) sms = true
                 if (w in MSG_VERBS) { vi = k; break }
                 if (k > 2) return null
@@ -496,19 +639,23 @@ object Engine {
             var start = idx + 1 + vi + 1
             while (start < t.size && t[start] in setOf("করো", "কর", "দাও", "যে", "that", "করে")) start++
             val text = textAfter(said, t, start) ?: return null
-            return Cmd.Message(name, text, sms)
+            return Cmd.Message(name, text, sms, app)
         }
-        // ইংরেজি: "send message to rahim i am coming" / "whatsapp rahim hello" / "text rahim hello"
-        if (t.size >= 3 && t[0] in setOf("send", "text", "message", "msg", "whatsapp", "tell")) {
+        // ইংরেজি: "send message to rahim i am coming" / "whatsapp rahim hello" / "messenger rahim hello"
+        if (t.size >= 3 && t[0] in setOf("send", "text", "message", "msg", "whatsapp", "messenger", "tell")) {
             var p = 1
             val sms = t[0] == "text"
-            while (p < t.size && t[p] in setOf("a", "message", "msg", "to", "whatsapp", "sms")) p++
+            var app = if (t[0] == "messenger") "messenger" else "whatsapp"
+            while (p < t.size && t[p] in setOf("a", "message", "msg", "to", "whatsapp", "messenger", "sms")) {
+                if (t[p] == "messenger") app = "messenger"
+                p++
+            }
             if (p + 1 >= t.size) return null
             val name = t[p]
             var s = p + 1
             while (s < t.size && t[s] in setOf("saying", "that", "say")) s++
             val text = textAfter(said, t, s) ?: return null
-            return Cmd.Message(name, text, sms)
+            return Cmd.Message(name, text, sms, app)
         }
         return null
     }
@@ -528,13 +675,28 @@ object Engine {
     private fun call(t: List<String>, said: String): Cmd? {
         val verb = t.any { it in setOf("কল", "call", "dial", "ডায়াল") } ||
             (t.any { it in setOf("ফোন", "phone") } && t.any { it in setOf("করো", "দাও", "লাগাও", "কর") })
-        if (!verb || t.size > 5) return null
+        if (!verb || t.size > 9) return null
+        var app: String? = null
+        var video = false
+        var audioWord = false
+        val skip = setOf("কল", "call", "dial", "ডায়াল", "ফোন", "phone", "করো", "দাও", "লাগাও", "কর", "to", "কে", "এ", "তে", "on", "via", "দিয়ে", "calling")
+        val name = ArrayList<String>()
+        for (w in t) {
+            val ak = appKeyOf(w)
+            when {
+                ak != null -> app = ak
+                w in setOf("ভিডিও", "video") -> video = true
+                w in setOf("অডিও", "audio", "ভয়েস", "voice") -> audioWord = true
+                w in skip || w in FILLER -> {}
+                else -> name.add(w.removeSuffix("কে"))
+            }
+        }
+        if (app == null && (video || audioWord)) app = "whatsapp"
         val num = DIGITS.findAll(said.map { if (it in '০'..'৯') '0' + (it - '০') else it }.joinToString("")).map { it.value }
             .firstOrNull { it.length >= 7 }
-        if (num != null) return Cmd.Call(num)
-        val skip = setOf("কল", "call", "dial", "ডায়াল", "ফোন", "phone", "করো", "দাও", "লাগাও", "কর", "to", "কে")
-        val name = t.filter { it !in skip && it !in FILLER }.map { it.removeSuffix("কে") }.joinToString(" ").trim()
-        return if (name.isNotBlank()) Cmd.Call(name) else null
+        if (num != null) return Cmd.Call(num, app, video)
+        val n = name.joinToString(" ").trim()
+        return if (n.isNotBlank()) Cmd.Call(n, app, video) else null
     }
 
     private fun navigate(t: List<String>): Cmd? {
@@ -561,11 +723,16 @@ object Engine {
         }.joinToString(" ").trim()
 
     /** মূল পার্সার: কমান্ড বোঝা না গেলে null (তখন স্ক্রিনের লেখা মেলানো, তারপর AI) */
-    fun parse(said: String, installed: List<Commands.App>): Cmd? {
+    fun parse(said: String, installed: List<Commands.App>, numMode: Boolean = false): Cmd? {
         val t = tokens(said)
         if (t.isEmpty()) return null
         media(t)?.let { return it }
+        timerCtl(t)?.let { return it }
         if (Commands.isStop(said)) return Cmd.Stop
+        if (numMode) {
+            number(t)?.let { return it }
+            numberFrom(t)?.let { return Cmd.ClickNumber(it) }
+        }
 
         message(t, said, installed)?.let { return it }
         number(t)?.let { return it }
@@ -587,6 +754,11 @@ object Engine {
 
         call(t, said)?.let { return it }
         navigate(t)?.let { return it }
+        appNav(t, installed)?.let { return it }
+        if (t.size <= 4 && t.any { it in setOf("ছবি", "photo", "selfie", "সেলফি", "picture") } &&
+            t.any { it in setOf("তোলো", "তুলো", "তোল", "take", "click", "snap", "নাও", "তুলে") }) return Cmd.TakePhoto
+        if (t.size <= 4 && t.any { it in setOf("স্ক্রিন", "স্ক্রীন", "screen") } &&
+            t.any { it in setOf("পড়ো", "পড়", "পড়ে", "read", "শোনাও") }) return Cmd.ReadScreen
 
         // গুগল ওয়েব সার্চ
         val hasSearch = t.any { it in SEARCH }
@@ -642,12 +814,16 @@ object Engine {
         Cmd.SelectAll -> "সব সিলেক্ট"
         Cmd.Enter -> "এন্টার"
         is Cmd.Media -> "মিডিয়া: ${c.key}"
-        is Cmd.Call -> "কল: ${c.who}"
-        is Cmd.Message -> "মেসেজ → ${c.who}: “${c.text}”" + if (c.sms) " (SMS)" else " (WhatsApp)"
+        is Cmd.Call -> (if (c.video) "ভিডিও কল" else if (c.app != null) "অডিও কল" else "কল") + ": ${c.who}" + (c.app?.let { " ($it)" } ?: "")
+        is Cmd.Message -> "মেসেজ → ${c.who}: “${c.text}”" + if (c.sms) " (SMS)" else " (${c.app})"
         is Cmd.Web -> "ওয়েব সার্চ: “${c.query}”"
         is Cmd.Navigate -> "দিকনির্দেশ: ${c.place}"
         is Cmd.Brightness -> "ব্রাইটনেস"
         is Cmd.Ringer -> "রিংগার: ${c.mode}"
         is Cmd.Info -> c.text
+        is Cmd.AppNav -> "${c.app.label} → ${c.target}"
+        is Cmd.TimerCtl -> "টাইমার: ${c.action}"
+        Cmd.ReadScreen -> "স্ক্রিন পড়া"
+        Cmd.TakePhoto -> "ছবি তোলা"
     }
 }

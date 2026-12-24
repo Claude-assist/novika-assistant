@@ -14,6 +14,8 @@ import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -85,6 +87,20 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     @Volatile private var numbered: List<AccessibilityNodeInfo> = emptyList()
     @Volatile private var numberedAt = 0L
 
+    // নম্বর মোড (মাইক বারবার চালু থাকে)
+    @Volatile private var numberMode = false
+    @Volatile private var voiceOpen = false
+    @Volatile private var emptyStreak = 0
+    private var numSig = ""
+    private var numRefresh: Runnable? = null
+
+    // নিজস্ব টাইমার
+    private var timerEnd = 0L
+    private var timerLeft = 0L
+    private var timerPaused = false
+    private var timerRun: Runnable? = null
+    private var ringtone: Ringtone? = null
+
     @Volatile var current: Agent? = null
     @Volatile private var stopCounter = 0
     @Volatile private var previewing = false
@@ -99,7 +115,30 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         main.post { buildOverlay(); refreshBubble() }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (!numberMode || voiceOpen || event == null) return
+        val t = event.eventType
+        if (t != AccessibilityEvent.TYPE_VIEW_SCROLLED && t != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            t != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: ""
+        if (pkg == packageName || pkg.contains("googlequicksearchbox") || pkg.contains("voicesearch") || pkg.contains("systemui")) return
+        numRefresh?.let { main.removeCallbacks(it) }
+        val r = Runnable { Thread { refreshNumbers() }.start() }
+        numRefresh = r
+        main.postDelayed(r, 700)
+    }
+
+    /** স্ক্রিন বদলালে (স্ক্রল ইত্যাদি) নম্বরগুলো নতুন করে বসায় */
+    private fun refreshNumbers() {
+        if (!numberMode || voiceOpen) return
+        val list = clickableNodes()
+        val sig = list.joinToString("|") { val r = rectOf(it); "${r.left},${r.top}" }
+        if (sig == numSig) return
+        numSig = sig
+        numbered = list
+        numberedAt = System.currentTimeMillis()
+        main.post { if (numberMode) showBadges(list) }
+    }
     override fun onInterrupt() {}
 
     override fun onDestroy() {
@@ -126,7 +165,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     /** ভাসমান মাইক বা অ্যাপের মাইক: Google-এর ভয়েস ডায়ালগ খুলে কথা নেয়। */
     fun startVoice() {
         tts?.stop()
-        showBox("শুনছি… বলুন")
+        voiceOpen = true
+        showBox(if (numberMode) "নম্বর মোড: নম্বর বলুন (যেমন ৫ বা ফাইভ) · বন্ধ করতে “ক্লোজ নাম্বার”" else "শুনছি… বলুন")
         setButtons(emptyList())
         (bubble?.background as? GradientDrawable)?.setColor(RECORDING)
         val ok = runCatching {
@@ -139,18 +179,29 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     fun voiceError(message: String) {
+        voiceOpen = false
+        numberMode = false
         main.post { (bubble?.background as? GradientDrawable)?.setColor(ACCENT) }
         flash(message)
     }
 
     /** ভয়েসের ফল (একাধিক সম্ভাব্য বাক্য) */
     fun voiceResult(alts: List<String>) {
+        voiceOpen = false
         main.post { (bubble?.background as? GradientDrawable)?.setColor(ACCENT) }
         val list = alts.map { it.trim() }.filter { it.isNotEmpty() }
         if (list.isEmpty()) {
-            flash("শুনতে পাইনি। মাইক আবার চাপুন।")
+            if (numberMode) {
+                emptyStreak++
+                if (emptyStreak >= 3) {
+                    numberMode = false
+                    main.post { hideBadges() }
+                    flash("কিছু শুনতে না পেয়ে নম্বর মোড বন্ধ করলাম")
+                } else main.postDelayed({ if (numberMode) startVoice() }, 600)
+            } else flash("শুনতে পাইনি। মাইক আবার চাপুন।")
             return
         }
+        emptyStreak = 0
         lastHeard = list[0]
         val asking = pendingAsk
         val answer = pendingAnswer
@@ -179,7 +230,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 var cmd: Engine.Cmd? = null
                 var said = alts[0]
                 for (a in alts) {
-                    val c = Engine.parse(a, apps)
+                    val c = Engine.parse(a, apps, numberMode)
                     if (c != null) { cmd = c; said = a; break }
                 }
                 if (cmd != null) {
@@ -187,6 +238,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                     exec(cmd)
                     return@Thread
                 }
+                if (numberMode) { flash("বুঝিনি: “${alts[0]}” — নম্বর বলুন"); return@Thread }
                 // স্ক্রিনের যেকোনো লেখা বললেই সেটাতে ক্লিক (AI ছাড়া)
                 for (a in alts) {
                     if (Engine.tokens(a).size in 1..3 && clickLabel(a, 85, quiet = true)) return@Thread
@@ -194,6 +246,9 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 startTask(alts[0])
             } catch (e: Exception) {
                 flash("সমস্যা: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                // নম্বর মোডে মাইক নিজে থেকেই আবার চালু হয়
+                if (numberMode) main.postDelayed({ if (numberMode && !voiceOpen) startVoice() }, 900)
             }
         }.start()
     }
@@ -203,14 +258,17 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             Engine.Cmd.Stop -> stopTask()
             is Engine.Cmd.Local -> if (perform(c.a)) hideLater(1500) else flash("এই ফোনে এটা করা গেল না")
             is Engine.Cmd.Tile -> runTile(c.tile, c.want)
-            is Engine.Cmd.Timer ->
-                if (setTimer(c.seconds)) { flash("টাইমার সেট করলাম"); speak("টাইমার সেট করলাম") } else flash("টাইমার সেট করা গেল না")
+            is Engine.Cmd.Timer -> startTimer(c.seconds)
+            is Engine.Cmd.TimerCtl -> timerControl(c.action)
+            is Engine.Cmd.AppNav -> appNav(c.app, c.target)
+            Engine.Cmd.ReadScreen -> readAloud()
+            Engine.Cmd.TakePhoto -> takePhoto()
             is Engine.Cmd.Alarm -> setAlarm(c.hour, c.minute)
             is Engine.Cmd.OpenApp -> openApp(c.app)
             is Engine.Cmd.Click -> clickLabel(c.target, 60, quiet = false)
             is Engine.Cmd.ClickNumber -> clickNumber(c.n)
             Engine.Cmd.ShowNumbers -> showNumbers()
-            Engine.Cmd.HideNumbers -> { main.post { hideBadges() }; flash("নম্বর লুকালাম") }
+            Engine.Cmd.HideNumbers -> { numberMode = false; main.post { hideBadges() }; flash("নম্বর মোড বন্ধ") }
             is Engine.Cmd.Search -> {
                 if (doSearch(c.query, c.app)) flash("সার্চ করলাম: ${c.query}")
             }
@@ -222,7 +280,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             Engine.Cmd.SelectAll -> selectAll()
             Engine.Cmd.Enter -> pressEnterFocused()
             is Engine.Cmd.Media -> mediaKey(c.key)
-            is Engine.Cmd.Call -> doCall(c.who)
+            is Engine.Cmd.Call -> doCall(c)
             is Engine.Cmd.Message -> doMessage(c)
             is Engine.Cmd.Web -> webSearch(c.query)
             is Engine.Cmd.Navigate -> navigate(c.place)
@@ -234,13 +292,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun has(perm: String) = checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
-
-    private fun setTimer(seconds: Int): Boolean = runCatching {
-        startActivity(Intent(AlarmClock.ACTION_SET_TIMER)
-            .putExtra(AlarmClock.EXTRA_LENGTH, seconds)
-            .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
 
     private fun setAlarm(h: Int, m: Int) {
         val ok = runCatching {
@@ -358,11 +409,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (list.isEmpty()) { flash("স্ক্রিনে চাপার মতো কিছু পাইনি"); return }
         numbered = list
         numberedAt = System.currentTimeMillis()
+        numSig = list.joinToString("|") { val r = rectOf(it); "${r.left},${r.top}" }
+        numberMode = true
+        emptyStreak = 0
         main.post {
             showBadges(list)
-            showBox("নম্বর দেখাচ্ছি — বলুন “৫ চাপো”")
-            setButtons(emptyList())
-            hideLater(6000)
+            showBox("নম্বর মোড চালু — শুধু নম্বর বলুন (৫ / ফাইভ / পাঁচ)। বন্ধ করতে বলুন “ক্লোজ নাম্বার”")
+            setButtons(listOf("✖ নম্বর বন্ধ" to { numberMode = false; hideBadges(); hideLater(300) }))
         }
     }
 
@@ -404,7 +457,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 c.getChildAt(k).translationY = -loc[1].toFloat()
             }
         }
-        main.postDelayed({ hideBadges() }, 30_000)
+        if (!numberMode) main.postDelayed({ hideBadges() }, 30_000)
     }
 
     private fun hideBadges() {
@@ -415,12 +468,12 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun clickNumber(n: Int) {
-        val fresh = System.currentTimeMillis() - numberedAt < 60_000 && numbered.isNotEmpty()
+        val fresh = numbered.isNotEmpty() && (numberMode || System.currentTimeMillis() - numberedAt < 60_000)
         val list = if (fresh) numbered else clickableNodes()
         val node = list.getOrNull(n - 1)
         if (node == null) { flash("${Commands.bn(n)} নম্বর পাইনি। আগে বলুন “নম্বর দেখাও”"); return }
         val label = (node.text ?: node.contentDescription ?: "").toString()
-        main.post { hideBadges() }
+        if (!numberMode) main.post { hideBadges() }
         if (!allowAction(label)) { flash("বাতিল করলাম"); return }
         flash(if (tap(node)) "${Commands.bn(n)} নম্বর চাপলাম" else "চাপা গেল না")
     }
@@ -506,19 +559,35 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         return true
     }
 
+    /** ফলাফল তালিকার নোড: সার্চ বার/টুলবার (স্ক্রিনের ওপরের অংশ) ও কোয়েরির লেখা বাদ */
+    private fun resultLabels(s: Snapshot, query: String): List<String> {
+        val h = resources.displayMetrics.heightPixels
+        val q = Engine.norm(query)
+        return s.texts.mapIndexed { i, t ->
+            val n = s.node(i)
+            when {
+                n == null || n.isEditable -> ""
+                rectOf(n).top < h * 0.17 -> ""
+                Engine.norm(t) == q -> ""
+                else -> t
+            }
+        }
+    }
+
     private fun tapMatchingTitle(title: String): Boolean {
         val s = readScreen()
-        val idx = Engine.Match.bestTitle(title, s.texts.mapIndexed { i, t -> if (s.node(i)?.isEditable == true) "" else t })
+        val idx = Engine.Match.bestTitle(title, resultLabels(s, title))
         val node = if (idx >= 0) s.node(idx) else null
         return node != null && tap(node)
     }
 
-    private fun tapFirstResult(): Boolean {
+    private fun tapFirstResult(query: String): Boolean {
         val s = readScreen()
+        val labels = resultLabels(s, query)
         for (i in 0 until s.count) {
             val n = s.node(i) ?: continue
-            if (n.isEditable || !n.isClickable) continue
-            if (s.texts[i].length >= 25) return tap(n)
+            if (!n.isClickable || labels[i].length < 25) continue
+            return tap(n)
         }
         return false
     }
@@ -538,7 +607,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             Thread.sleep(1200)
         }
         if (done) flash("“$title” চালালাম")
-        else if (tapFirstResult()) flash("প্রথম ফলাফল চালালাম")
+        else if (tapFirstResult(title)) flash("প্রথম ফলাফল চালালাম")
         else flash("“$title” খুঁজে পাইনি")
     }
 
@@ -611,26 +680,299 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         else flash("কন্টাক্টে “$who” পাইনি")
     }
 
-    private fun doCall(who: String) {
-        val c = resolveNumber(who)
-        if (c == null) { contactHelp(who); return }
-        if (!confirmSoft("কল করছি: ${c.name} (${c.number})")) { flash("বাতিল করলাম"); return }
-        val uri = Uri.parse("tel:" + Uri.encode(c.number))
+    private fun chatPkg(app: String): String? {
+        val installed = installedApps().map { it.packageName }
+        val cands = if (app == "messenger") listOf("com.facebook.orca", "com.facebook.mlite") else listOf("com.whatsapp", "com.whatsapp.w4b")
+        return cands.firstOrNull { it in installed }
+    }
+
+    private fun appName(app: String) = if (app == "messenger") "Messenger" else "WhatsApp"
+
+    private fun doCall(c: Engine.Cmd.Call) {
+        if (c.app != null) { chatCall(c); return }
+        val r = resolveNumber(c.who)
+        if (r == null) { contactHelp(c.who); return }
+        if (!confirmSoft("কল করছি: ${r.name} (${r.number})")) { flash("বাতিল করলাম"); return }
+        val uri = Uri.parse("tel:" + Uri.encode(r.number))
         val action = if (has(android.Manifest.permission.CALL_PHONE)) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val ok = runCatching { startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         if (!ok) flash("কল করা গেল না")
     }
 
+    /** WhatsApp/Messenger-এ অডিও বা ভিডিও কল */
+    private fun chatCall(c: Engine.Cmd.Call) {
+        val app = c.app ?: "whatsapp"
+        val pkg = chatPkg(app)
+        if (pkg == null) { flash("${appName(app)} ইনস্টল নেই"); return }
+        val kind = if (c.video) "ভিডিও" else "অডিও"
+        if (!confirmSoft("${appName(app)} $kind কল: ${c.who}")) { flash("বাতিল করলাম"); return }
+        if (openChat(app, pkg, c.who, null) == 0) { flash("“${c.who}” নামে চ্যাট খুঁজে পাইনি"); return }
+        val syns = if (c.video) listOf("video call", "ভিডিও কল") else listOf("voice call", "audio call", "ভয়েস কল", "অডিও কল")
+        var node: AccessibilityNodeInfo? = null
+        for (k in 0 until 5) {
+            node = findLabel(syns)
+            if (node != null) break
+            Thread.sleep(700)
+        }
+        if (node == null) { flash("কল বাটন পাইনি"); return }
+        tap(node)
+        Thread.sleep(1500)
+        findLabel(listOf("call", "start call", "কল"), exact = true)?.let { tap(it) }
+        flash("${c.who}-কে $kind কল করছি")
+    }
+
     private fun doMessage(m: Engine.Cmd.Message) {
-        val c = resolveNumber(m.who)
-        if (c == null) {
-            if (Providers.active(this).isNotEmpty() && !Contacts.allowed(this)) {
-                startTask("WhatsApp খুলে “${m.who}” কে এই মেসেজ পাঠাও: ${m.text}")
-            } else contactHelp(m.who)
+        if (m.sms) {
+            val c = resolveNumber(m.who)
+            if (c == null) { contactHelp(m.who); return }
+            if (!confirmSoft("পাঠাচ্ছি → ${c.name}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
+            sendSms(c, m.text)
             return
         }
-        if (!confirmSoft("পাঠাচ্ছি → ${c.name}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
-        if (m.sms) sendSms(c, m.text) else sendWhatsApp(c, m.text)
+        val pkg = chatPkg(m.app)
+        if (pkg == null) { flash("${appName(m.app)} ইনস্টল নেই"); return }
+        if (!confirmSoft("${appName(m.app)}-এ পাঠাচ্ছি → ${m.who}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
+        val r = openChat(m.app, pkg, m.who, m.text)
+        if (r == 0) { flash("“${m.who}” নামে চ্যাট খুঁজে পাইনি"); return }
+        if (r == 2) {
+            val field = allNodes().filter { it.isEditable && !it.isPassword }.let { l ->
+                l.firstOrNull { Regex("message|মেসেজ|type|লিখুন", RegexOption.IGNORE_CASE).containsMatchIn(fullLabel(it)) } ?: l.lastOrNull()
+            }
+            if (field == null) { flash("মেসেজ লেখার ঘর পাইনি"); return }
+            tap(field)
+            Thread.sleep(300)
+            if (!typeText(field, m.text)) { flash("লেখা গেল না"); return }
+            Thread.sleep(500)
+        }
+        flash(if (tapSendButton()) "${m.who}-কে পাঠালাম" else "সেন্ড বাটন পাইনি, নিজে চাপুন")
+    }
+
+    /**
+     * চ্যাট খোলে। ফল: 0 = পারেনি, 1 = খুলেছে ও মেসেজ আগে থেকেই লেখা (wa.me), 2 = শুধু চ্যাট খুলেছে।
+     * নাম কন্টাক্টে পেলে সরাসরি নম্বরে; না পেলে অ্যাপের সার্চে বাংলা + সম্ভাব্য English বানানে (আকাশ → Akash, Akas…) খোঁজে।
+     */
+    private fun openChat(app: String, pkg: String, who: String, text: String?): Int {
+        if (app == "whatsapp") {
+            val c = resolveNumber(who)
+            if (c != null) {
+                val q = if (text != null) "?text=" + Uri.encode(text) else ""
+                val uri = Uri.parse("https://wa.me/${Contacts.intl(c.number)}$q")
+                val ok = runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isSuccess
+                if (ok) {
+                    waitForPkg(pkg, 8000)
+                    Thread.sleep(1800)
+                    return if (text != null) 1 else 2
+                }
+            }
+        }
+        if (!launch(pkg)) return 0
+        waitForPkg(pkg, 8000)
+        Thread.sleep(1600)
+        val variants = (listOf(who) + Engine.latinVariants(who)).distinct().take(7)
+        for (v in variants) {
+            var field = findSearchField()
+            if (field == null) {
+                findSearchIcon()?.let { tap(it); Thread.sleep(900) }
+                field = findSearchField()
+            }
+            if (field == null) return 0
+            tap(field)
+            Thread.sleep(250)
+            typeText(field, v)
+            Thread.sleep(1700)
+            val s = readScreen()
+            val h = resources.displayMetrics.heightPixels
+            var bi = -1
+            var bs = 0
+            for (i in 0 until s.count) {
+                val n = s.node(i) ?: continue
+                if (n.isEditable || rectOf(n).top < h * 0.14) continue
+                val l = s.texts[i]
+                if (l.isBlank()) continue
+                val sc = maxOf(Engine.Match.score(v, l), Engine.Match.score(who, l)) * 10 + (if (n.isClickable) 5 else 0)
+                if (sc > bs) { bs = sc; bi = i }
+            }
+            if (bi >= 0 && bs >= 700) {
+                tap(s.node(bi)!!)
+                Thread.sleep(1600)
+                return 2
+            }
+        }
+        return 0
+    }
+
+    /** স্ক্রিনে লেখা মিলিয়ে নোড খোঁজে (exact = পুরো লেখা হুবহু) */
+    private fun findLabel(syns: List<String>, exact: Boolean = false): AccessibilityNodeInfo? {
+        val nodes = allNodes()
+        for (syn in syns) {
+            val ns = Engine.norm(syn)
+            var fallback: AccessibilityNodeInfo? = null
+            for (n in nodes) {
+                if (n.isEditable) continue
+                val l = Engine.norm(fullLabel(n))
+                if (l.isEmpty()) continue
+                val hit = if (exact) l == ns else (l == ns || l.startsWith("$ns ") || (l.contains(ns) && l.length <= ns.length + 28))
+                if (!hit) continue
+                if (n.isClickable || n.parent?.isClickable == true) return n
+                if (fallback == null) fallback = n
+            }
+            if (fallback != null) return fallback
+        }
+        return null
+    }
+
+    // ---------------- অ্যাপের ভেতরের ট্যাব/সেকশন (ফেসবুক প্রোফাইল, রিলস, নোটিফিকেশন…) ----------------
+
+    private val NAV_SYN = mapOf(
+        "profile" to listOf("your profile", "see your profile", "profile", "আপনার প্রোফাইল", "প্রোফাইল"),
+        "reels" to listOf("reels", "reel", "video", "রিলস", "ভিডিও"),
+        "notifications" to listOf("notifications", "notification", "activity", "নোটিফিকেশন"),
+        "menu" to listOf("menu", "মেনু"),
+        "post" to listOf("what's on your mind", "create a post", "create post", "new post", "create", "আপনার মনে কী আছে", "কী ভাবছেন", "পোস্ট"),
+        "home" to listOf("home", "হোম"),
+        "friends" to listOf("friends", "ফ্রেন্ডস", "বন্ধু"),
+        "marketplace" to listOf("marketplace", "মার্কেটপ্লেস"),
+        "watch" to listOf("watch", "video", "ওয়াচ"),
+        "shorts" to listOf("shorts", "শর্টস"),
+        "subscriptions" to listOf("subscriptions", "সাবস্ক্রিপশন"),
+        "library" to listOf("library", "লাইব্রেরি"),
+        "chats" to listOf("chats", "চ্যাট"),
+        "status" to listOf("updates", "status", "স্ট্যাটাস"),
+        "calls" to listOf("calls", "কল"),
+        "stories" to listOf("create story", "add to story", "stories", "story", "স্টোরি"),
+        "inbox" to listOf("messages", "inbox", "direct", "ইনবক্স"),
+        "shutter" to listOf("shutter", "take photo", "take picture", "capture", "ছবি তুলুন")
+    )
+
+    private fun appNav(app: Commands.App, target: String) {
+        if (!openAndWait(app)) return
+        val syns = NAV_SYN[target] ?: run { flash("এই সেকশন চিনি না"); return }
+        var node: AccessibilityNodeInfo? = null
+        for (k in 0 until 4) {
+            node = findLabel(syns)
+            if (node != null) break
+            Thread.sleep(900)
+        }
+        if (node == null && target == "profile") {
+            findLabel(NAV_SYN["menu"]!!)?.let {
+                tap(it)
+                Thread.sleep(1600)
+                for (k in 0 until 3) {
+                    node = findLabel(syns)
+                    if (node != null) break
+                    Thread.sleep(800)
+                }
+            }
+        }
+        val n = node
+        if (n == null) { flash("${app.label}-এ “$target” পাইনি"); return }
+        flash(if (tap(n)) "${app.label}: $target খুললাম" else "চাপা গেল না")
+    }
+
+    private fun takePhoto() {
+        val cam = Engine.resolveApp("camera", installedApps(), fuzzy = false)
+        if (cam == null) { flash("ক্যামেরা অ্যাপ পাইনি"); return }
+        if (!openAndWait(cam)) return
+        var node: AccessibilityNodeInfo? = null
+        for (k in 0 until 4) {
+            node = findLabel(NAV_SYN["shutter"]!!)
+            if (node != null) break
+            Thread.sleep(700)
+        }
+        flash(if (node != null && tap(node)) "ছবি তুললাম" else "শাটার বাটন পাইনি, নিজে চাপুন")
+    }
+
+    private fun readAloud() {
+        val s = readScreen()
+        val parts = s.texts.filter { it.isNotBlank() }.distinct().take(15)
+        if (parts.isEmpty()) { flash("স্ক্রিনে পড়ার মতো কিছু পাইনি"); return }
+        val text = parts.joinToString("। ").take(400)
+        flash(text)
+        speak(text)
+    }
+
+    // ---------------- নিজস্ব টাইমার (থামাও / কন্টিনিউ / বন্ধ) ----------------
+
+    private fun durText(ms: Long): String {
+        val sec = ((ms + 999) / 1000).toInt()
+        val m = sec / 60
+        val r = sec % 60
+        return (if (m > 0) "${Commands.bn(m)} মিনিট " else "") + (if (r > 0 || m == 0) "${Commands.bn(r)} সেকেন্ড" else "")
+    }
+
+    private fun clearTimerRun() {
+        timerRun?.let { main.removeCallbacks(it) }
+        timerRun = null
+    }
+
+    private fun scheduleTimer(ms: Long) {
+        clearTimerRun()
+        timerEnd = System.currentTimeMillis() + ms
+        val r = Runnable { timerDone() }
+        timerRun = r
+        main.postDelayed(r, ms)
+    }
+
+    private fun startTimer(seconds: Int) {
+        stopRing()
+        timerPaused = false
+        timerLeft = seconds * 1000L
+        main.post { scheduleTimer(timerLeft) }
+        info("টাইমার ${durText(timerLeft)}-এর জন্য চালু করলাম")
+    }
+
+    private fun timerActive() = timerRun != null || timerPaused
+
+    private fun timerControl(action: String) {
+        when (action) {
+            "pause" -> {
+                if (timerRun == null || timerPaused) { flash("চলমান টাইমার নেই"); return }
+                timerLeft = maxOf(0L, timerEnd - System.currentTimeMillis())
+                timerPaused = true
+                main.post { clearTimerRun() }
+                info("টাইমার থামালাম, ${durText(timerLeft)} বাকি")
+            }
+            "resume" -> {
+                if (!timerPaused) { flash("থামানো টাইমার নেই"); return }
+                timerPaused = false
+                main.post { scheduleTimer(timerLeft) }
+                info("টাইমার আবার চালু, ${durText(timerLeft)} বাকি")
+            }
+            "cancel" -> {
+                if (!timerActive() && ringtone == null) { flash("কোনো টাইমার চালু নেই"); return }
+                timerPaused = false
+                stopRing()
+                main.post { clearTimerRun() }
+                info("টাইমার বন্ধ করলাম")
+            }
+            else -> {
+                if (timerPaused) info("টাইমার থামানো, ${durText(timerLeft)} বাকি")
+                else if (timerRun != null) info("${durText(maxOf(0L, timerEnd - System.currentTimeMillis()))} বাকি")
+                else flash("কোনো টাইমার চালু নেই")
+            }
+        }
+    }
+
+    private fun timerDone() {
+        timerRun = null
+        timerPaused = false
+        showBox("⏰ টাইমার শেষ!")
+        setButtons(listOf("⏹ বন্ধ করুন" to { stopRing(); hideLater(300) }))
+        speak("টাইমার শেষ")
+        runCatching {
+            val r = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            ringtone = r
+            r.play()
+            main.postDelayed({ stopRing() }, 40_000)
+        }
+    }
+
+    private fun stopRing() {
+        val r = ringtone ?: return
+        ringtone = null
+        runCatching { r.stop() }
     }
 
     private fun sendSms(c: Contacts.C, text: String) {
@@ -665,20 +1007,6 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             Thread.sleep(700)
         }
         return false
-    }
-
-    private fun sendWhatsApp(c: Contacts.C, text: String) {
-        val installed = installedApps().map { it.packageName }
-        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { it in installed }
-        if (pkg == null) { flash("WhatsApp ইনস্টল নেই"); return }
-        val uri = Uri.parse("https://wa.me/${Contacts.intl(c.number)}?text=" + Uri.encode(text))
-        val ok = runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }.isSuccess
-        if (!ok) { flash("WhatsApp খোলা গেল না"); return }
-        waitForPkg(pkg, 8000)
-        Thread.sleep(1800)
-        flash(if (tapSendButton()) "${c.name}-কে পাঠালাম" else "সেন্ড বাটন পাইনি, নিজে চাপুন")
     }
 
     private fun webSearch(q: String) {
@@ -853,6 +1181,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         current = null
         pendingAsk?.countDown()
         tts?.stop()
+        numberMode = false
+        stopRing()
         main.post { hideBadges() }
         finishTask("থামালাম।")
     }

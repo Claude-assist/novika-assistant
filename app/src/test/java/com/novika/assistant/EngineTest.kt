@@ -71,7 +71,12 @@ class EngineTest {
         val m3 = p("send message to rahim I am coming") as Engine.Cmd.Message
         assertEquals("rahim", m3.who)
         assertEquals("I am coming", m3.text)
-        assertNull(p("রাহিমকে মেসেঞ্জারে লেখো হ্যালো"))
+        val mm = p("রাহিমকে মেসেঞ্জারে লেখো হ্যালো") as Engine.Cmd.Message
+        assertEquals("messenger", mm.app)
+        assertEquals("রাহিম", mm.who)
+        val mm2 = p("মেসেঞ্জারে রাহিমকে লেখো হ্যালো") as Engine.Cmd.Message
+        assertEquals("messenger", mm2.app)
+        assertEquals("রাহিম", mm2.who)
     }
 
     @Test fun callsAndNavigation() {
@@ -125,5 +130,47 @@ class EngineTest {
     @Test fun realTasksFallThroughToAi() {
         assertNull(p("ফেসবুকে একটা পোস্ট করো যে আজ আমি খুব খুশি"))
         assertNull(p("আমার সবচেয়ে বেশি ব্যাটারি কোন অ্যাপ খরচ করছে সেটা বের করো"))
+    }
+
+    @Test fun chatCallsAndNav() {
+        assertEquals(Engine.Cmd.Call("রাহিম", "whatsapp", true), p("হোয়াটসঅ্যাপে রাহিমকে ভিডিও কল করো"))
+        assertEquals(Engine.Cmd.Call("রাহিম", "whatsapp", false), p("রাহিমকে হোয়াটসঅ্যাপ অডিও কল করো"))
+        assertEquals(Engine.Cmd.Call("rahim", "messenger", false), p("call rahim on messenger"))
+        assertEquals(Engine.Cmd.Call("রাহিম", null, false), p("রাহিমকে কল করো"))
+        val n1 = p("open my facebook profile") as Engine.Cmd.AppNav
+        assertEquals("profile", n1.target)
+        assertEquals("reels", (p("ফেসবুক রিলস") as Engine.Cmd.AppNav).target)
+        assertEquals("notifications", (p("ফেসবুক নোটিফিকেশন") as Engine.Cmd.AppNav).target)
+        assertEquals("menu", (p("ফেসবুক মেনু") as Engine.Cmd.AppNav).target)
+        assertEquals("post", (p("ফেসবুক পোস্ট") as Engine.Cmd.AppNav).target)
+    }
+
+    @Test fun numberModeAndWords() {
+        assertTrue(p("শো নাম্বার") is Engine.Cmd.ShowNumbers)
+        assertTrue(p("ক্লোজ নাম্বার") is Engine.Cmd.HideNumbers)
+        fun nm(s: String) = (Engine.parse(s, apps, true) as? Engine.Cmd.ClickNumber)?.n
+        assertEquals(5, nm("5"))
+        assertEquals(7, nm("সেভেন"))
+        assertEquals(8, nm("এইট"))
+        assertEquals(3, nm("তিন"))
+        assertEquals(6, nm("ছয়"))
+        assertEquals(25, nm("পঁচিশ"))
+        assertEquals(4, nm("four"))
+        assertEquals(21, nm("twenty one"))
+        assertEquals(9, nm("click 9"))
+    }
+
+    @Test fun timerControl() {
+        assertEquals(Engine.Cmd.TimerCtl("pause"), p("টাইমার থামাও"))
+        assertEquals(Engine.Cmd.TimerCtl("resume"), p("টাইমার কন্টিনিউ করো"))
+        assertEquals(Engine.Cmd.TimerCtl("cancel"), p("টাইমার বন্ধ করো"))
+        assertEquals(Engine.Cmd.TimerCtl("cancel"), p("stop timer"))
+    }
+
+    @Test fun nameVariants() {
+        val v = Engine.latinVariants("আকাশ")
+        assertTrue(v.toString(), "Akash" in v)
+        assertTrue(Engine.latinVariants("রহিম").toString(), "Rahim" in Engine.latinVariants("রহিম"))
+        assertEquals(Engine.skeleton("Akash"), Engine.skeleton("আকাশ"))
     }
 }
