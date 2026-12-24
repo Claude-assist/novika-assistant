@@ -250,7 +250,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.isSuccess
-        if (ok) info("অ্যালার্ম ${Commands.bn(h)}:${"%02d".format(m).map { if (it in '0'..'9') ('০' + (it - '0')) else it }.joinToString("")} এ সেট করলাম")
+        if (ok) info("অ্যালার্ম ${Commands.bn(h)}:${Commands.bn(m / 10)}${Commands.bn(m % 10)} এ সেট করলাম")
         else flash("অ্যালার্ম সেট করা গেল না")
     }
 
