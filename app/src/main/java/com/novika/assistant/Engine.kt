@@ -743,6 +743,7 @@ object Engine {
         media(t)?.let { return it }
         brightness(t, said)?.let { return it }
         ringer(t)?.let { return it }
+        appNav(t, installed)?.let { return it }
         Commands.local(said)?.let { return Cmd.Local(it) }
 
         // সম্পাদনা
@@ -754,7 +755,6 @@ object Engine {
 
         call(t, said)?.let { return it }
         navigate(t)?.let { return it }
-        appNav(t, installed)?.let { return it }
         if (t.size <= 4 && t.any { it in setOf("ছবি", "photo", "selfie", "সেলফি", "picture") } &&
             t.any { it in setOf("তোলো", "তুলো", "তোল", "take", "click", "snap", "নাও", "তুলে") }) return Cmd.TakePhoto
         if (t.size <= 4 && t.any { it in setOf("স্ক্রিন", "স্ক্রীন", "screen") } &&
