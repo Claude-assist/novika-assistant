@@ -35,7 +35,7 @@
     <application
         android:allowBackup="false"
         android:icon="@drawable/icon"
-        android:label="নোভিকা"
+        android:label="Novika"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".MainActivity"
@@ -57,7 +57,7 @@
         <service
             android:name=".NovikaService"
             android:exported="false"
-            android:label="নোভিকা"
+            android:label="Novika"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

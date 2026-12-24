@@ -173,4 +173,18 @@ class EngineTest {
         assertTrue(Engine.latinVariants("রহিম").toString(), "Rahim" in Engine.latinVariants("রহিম"))
         assertEquals(Engine.skeleton("Akash"), Engine.skeleton("আকাশ"))
     }
+
+    @Test fun qaScore() {
+        assertEquals(1.0, QA.score("তোমার নাম কী", "তোমার নাম কী"), 0.001)
+        assertTrue(QA.score("তোমার নাম কী", "আচ্ছা তোমার নাম কী বলো") >= 0.5)
+        assertTrue(QA.score("তোমার নাম কী", "ফেসবুক খোলো") < 0.5)
+        assertTrue(QA.score("what is your name", "what is the name") >= 0.5)
+    }
+
+    @Test fun nextPrev() {
+        assertEquals(Engine.Cmd.Next(true), p("next"))
+        assertEquals(Engine.Cmd.Next(true), p("নেক্সট"))
+        assertEquals(Engine.Cmd.Next(false), p("previous"))
+        assertEquals(Engine.Cmd.Media("next"), p("পরের গান"))
+    }
 }

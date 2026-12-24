@@ -34,6 +34,7 @@ object Engine {
         data class AppNav(val app: Commands.App, val target: String) : Cmd()
         data class TimerCtl(val action: String) : Cmd()
         object ReadScreen : Cmd()
+        data class Next(val forward: Boolean) : Cmd()
         object TakePhoto : Cmd()
         data class Web(val query: String) : Cmd()
         data class Navigate(val place: String) : Cmd()
@@ -729,6 +730,10 @@ object Engine {
         media(t)?.let { return it }
         timerCtl(t)?.let { return it }
         if (Commands.isStop(said)) return Cmd.Stop
+        if (t.size <= 2) {
+            if (t.any { it in setOf("next", "নেক্সট", "পরের", "পরেরটা", "পরবর্তী", "নেক্সটটা") }) return Cmd.Next(true)
+            if (t.any { it in setOf("previous", "প্রিভিয়াস", "আগের", "আগেরটা") }) return Cmd.Next(false)
+        }
         if (numMode) {
             number(t)?.let { return it }
             numberFrom(t)?.let { return Cmd.ClickNumber(it) }
@@ -822,6 +827,7 @@ object Engine {
         is Cmd.Ringer -> "রিংগার: ${c.mode}"
         is Cmd.Info -> c.text
         is Cmd.AppNav -> "${c.app.label} → ${c.target}"
+        is Cmd.Next -> if (c.forward) "পরেরটা" else "আগেরটা"
         is Cmd.TimerCtl -> "টাইমার: ${c.action}"
         Cmd.ReadScreen -> "স্ক্রিন পড়া"
         Cmd.TakePhoto -> "ছবি তোলা"

@@ -226,6 +226,14 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     fun handleCommand(alts: List<String>) {
         Thread {
             try {
+                if (!numberMode) {
+                    QA.match(this, alts)?.let {
+                        main.post { showBox(it.a); setButtons(emptyList()) }
+                        speak(it.a)
+                        hideLater(12000)
+                        return@Thread
+                    }
+                }
                 val apps = installedApps()
                 var cmd: Engine.Cmd? = null
                 var said = alts[0]
@@ -259,6 +267,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             is Engine.Cmd.Local -> if (perform(c.a)) hideLater(1500) else flash("এই ফোনে এটা করা গেল না")
             is Engine.Cmd.Tile -> runTile(c.tile, c.want)
             is Engine.Cmd.Timer -> startTimer(c.seconds)
+            is Engine.Cmd.Next -> nextPrev(c.forward)
             is Engine.Cmd.TimerCtl -> timerControl(c.action)
             is Engine.Cmd.AppNav -> appNav(c.app, c.target)
             Engine.Cmd.ReadScreen -> readAloud()
@@ -362,7 +371,12 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     /** true = কাজ হয়েছে/চেষ্টা হয়েছে (আর AI-তে যাওয়া লাগবে না) */
     private fun clickLabel(target: String, min: Int, quiet: Boolean): Boolean {
         val s = readScreen()
-        val idx = bestNode(target, s, min)
+        var idx = bestNode(target, s, min)
+        // বাংলায় না মিললে ইংরেজিতে অনুবাদ করে আবার মেলাই
+        if (idx < 0 && Translate.hasBangla(target)) {
+            val en = Translate.toEnglish(target)
+            if (en != null) idx = bestNode(en, s, min)
+        }
         val node = if (idx >= 0) s.node(idx) else null
         if (node == null) {
             if (!quiet) flash("“$target” স্ক্রিনে খুঁজে পাইনি")
@@ -869,6 +883,15 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val n = node
         if (n == null) { flash("${app.label}-এ “$target” পাইনি"); return }
         flash(if (tap(n)) "${app.label}: $target খুললাম" else "চাপা গেল না")
+    }
+
+    private fun nextPrev(forward: Boolean) {
+        val syns = if (forward) listOf("next", "পরবর্তী", "পরের") else listOf("previous", "আগের", "পূর্ববর্তী")
+        val n = findLabel(syns, exact = true)
+        if (n != null && tap(n)) { flash(if (forward) "পরেরটা" else "আগেরটা"); return }
+        // ফিড/রিলস/শর্টসে পরের কনটেন্টের জন্য ওপরে স্ক্রল
+        perform(if (forward) Commands.Local.SCROLL_DOWN else Commands.Local.SCROLL_UP)
+        hideLater(800)
     }
 
     private fun takePhoto() {
