@@ -134,6 +134,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Diag.init(this)
         tts = TextToSpeech(this, this)
         window.statusBarColor = BG
         window.navigationBarColor = BG
@@ -279,6 +280,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val macros = macrosCard(); root.addView(macros); cards["macros"] = macros
         val medit = meditCard(); root.addView(medit); cards["medit"] = medit
         val remind = remindCard(); root.addView(remind); cards["remind"] = remind
+        val nick = nickCard(); root.addView(nick); cards["nick"] = nick
+        val log = logCard(); root.addView(log); cards["log"] = log
         val note = label(
             "কাজ চলার সময় স্ক্রিনের লেখা আপনার বাছাই করা AI কোম্পানির সার্ভারে যায় (পাসওয়ার্ড ঘর বাদে)। key শুধু এই ফোনে থাকে। পাঠানো/পোস্ট/ডিলিটের আগে নোভিকা সবসময় জিজ্ঞেস করে।",
             12f, MUTED).apply { setPadding(0, dp(18), 0, 0) }
@@ -336,7 +339,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         drawerView.addView(label("Novika", 26f, bold = true))
         drawerView.addView(label("মেনু", 13f, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
-        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
+        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "🏷  Nicknames (ডাকনাম)" to "nick", "🧾  লগ (Log)" to "log", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
             drawerView.addView(label(title, 17f).apply {
                 setPadding(dp(8), dp(14), dp(8), dp(14))
                 setOnClickListener { showPage(key); drawer(false) }
@@ -357,6 +360,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             val homeSet = setOf("talk", "setup", "cmds", "prov", "note")
             v.visibility = if (key == "home") (if (k in homeSet) View.VISIBLE else View.GONE) else (if (k == key) View.VISIBLE else View.GONE)
         }
+        if (key == "log") refreshLog()
+        if (key == "nick") refreshNicks()
         scroll.scrollTo(0, 0)
     }
 
@@ -682,6 +687,118 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             row.addView(a)
             remList.addView(row)
         }
+    }
+
+    // ---------------- Nicknames (ডাকনাম) ----------------
+
+    private lateinit var nickList: LinearLayout
+
+    private fun nickCard(): LinearLayout {
+        val c = card()
+        c.addView(label("🏷 Nicknames (ডাকনাম)", 18f, bold = true))
+        c.addView(label("কন্টাক্ট থেকে একজনকে বেছে তাকে ছোট একটা নাম দিন, যেমন Cat বা ক্যাট। তারপর বলুন “Whatsapp msg Cat কে Hi বলো” বা “Whatsapp call Cat” — নোভিকা সরাসরি ওই কন্টাক্টের নম্বরে WhatsApp খুলবে, চ্যাট খুঁজতে হবে না। একই ব্যক্তিকে একাধিক ডাকনাম দেওয়া যায় (বাংলা ও English দুই বানানে দিয়ে রাখুন)।", 13f, MUTED)
+            .apply { setPadding(0, dp(6), 0, dp(4)) })
+        c.addView(chip("＋ কন্টাক্ট বেছে ডাকনাম দিন", GOOD) { pickContactForNick() })
+        nickList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(nickList)
+        return c
+    }
+
+    private fun refreshNicks() {
+        nickList.removeAllViews()
+        val list = Nicknames.load(this)
+        if (list.isEmpty()) nickList.addView(label("এখনো কোনো ডাকনাম নেই।", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        list.forEachIndexed { i, n ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = bg(0xFF0F1426.toInt(), 14)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            row.addView(label("🏷 ${n.nick}", 17f, ACCENT, bold = true))
+            row.addView(label("${n.name}  ·  ${n.number}", 13f, MUTED).apply { setPadding(0, dp(2), 0, 0) })
+            val a = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            a.addView(chip("🗑", BAD) { Nicknames.remove(this, i); refreshNicks() })
+            row.addView(a)
+            nickList.addView(row)
+        }
+    }
+
+    private fun pickContactForNick() {
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3)
+            Toast.makeText(this, "কন্টাক্ট অনুমতি দিন, তারপর আবার চাপুন", Toast.LENGTH_LONG).show()
+            return
+        }
+        val all = Nicknames.contacts(this)
+        if (all.isEmpty()) { Toast.makeText(this, "কন্টাক্ট পাওয়া যায়নি", Toast.LENGTH_SHORT).show(); return }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val search = EditText(this).apply { hint = "নাম বা নম্বর দিয়ে খুঁজুন"; inputType = InputType.TYPE_CLASS_TEXT }
+        val lv = android.widget.ListView(this)
+        var shown = all
+        val adapter = android.widget.ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, ArrayList(all.map { "${it.name}\n${it.number}" }))
+        lv.adapter = adapter
+        box.addView(search)
+        box.addView(lv, LinearLayout.LayoutParams(-1, dp(380)))
+        val dlg = AlertDialog.Builder(this).setTitle("কন্টাক্ট বাছুন").setView(box).setNegativeButton("বাতিল", null).create()
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) {
+                val q = e?.toString()?.trim()?.lowercase() ?: ""
+                val qn = Engine.norm(q)
+                shown = if (q.isEmpty()) all else all.filter {
+                    it.name.lowercase().contains(q) || it.number.contains(q) ||
+                        (qn.isNotEmpty() && Engine.skeleton(it.name).let { sk -> sk.length >= 2 && sk == Engine.skeleton(q) })
+                }
+                adapter.clear()
+                adapter.addAll(shown.map { "${it.name}\n${it.number}" })
+            }
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+        })
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val ct = shown[pos]
+            dlg.dismiss()
+            promptText("“${ct.name}”-এর ডাকনাম", "যেমন: Cat (একাধিক হলে কমা দিয়ে: Cat, ক্যাট)") { text ->
+                val nicks = text.split(",", "،", "،").map { it.trim() }.filter { it.isNotEmpty() }
+                if (nicks.isEmpty()) return@promptText
+                nicks.forEach { Nicknames.add(this, it, ct.name, ct.number) }
+                refreshNicks()
+                Toast.makeText(this, "সেভ হলো: ${nicks.joinToString(", ")}", Toast.LENGTH_SHORT).show()
+            }
+        }
+        dlg.show()
+    }
+
+    // ---------------- লগ ----------------
+
+    private lateinit var logText: TextView
+
+    private fun logCard(): LinearLayout {
+        val c = card()
+        c.addView(label("🧾 লগ (Log)", 18f, bold = true))
+        c.addView(label("নোভিকা কী শুনল, কী বুঝল, কোথায় আটকাল — সব এখানে লেখা থাকে। কিছু কাজ না করলে 📋 কপি চেপে লেখাটা আমাকে পাঠান, আমি কারণ খুঁজে ঠিক করব।", 13f, MUTED)
+            .apply { setPadding(0, dp(6), 0, dp(4)) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(chip("🔄 রিফ্রেশ", 0xFF2A3354.toInt()) { refreshLog() })
+        row.addView(chip("📋 কপি", ACCENT) {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("novika-log", Diag.text()))
+            Toast.makeText(this, "লগ কপি হয়েছে", Toast.LENGTH_SHORT).show()
+        })
+        row.addView(chip("🗑 মুছুন", BAD) { Diag.clear(); refreshLog() })
+        c.addView(row)
+        logText = label("", 11f, MUTED).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(0, dp(10), 0, 0)
+        }
+        c.addView(logText)
+        return c
+    }
+
+    private fun refreshLog() {
+        // নতুনটা ওপরে
+        logText.text = Diag.text().lines().asReversed().joinToString("\n")
     }
 
     // ---------------- Q&A ডাটাবেজ ----------------

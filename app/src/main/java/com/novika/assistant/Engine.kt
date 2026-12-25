@@ -266,6 +266,10 @@ object Engine {
         "the", "a", "an", "to", "for", "on", "in", "at", "me", "my", "আমাকে", "আমার", "একটা", "এই", "ওই", "যে", "যেন",
         "দয়া", "সেটা", "এটা", "চাই", "এর", "এ", "তে", "থেকে", "from", "now", "অ্যাপ", "app", "এখন", "i", "want", "can", "you", "পারো", "পারবে"
     )
+    private val CALL_WORDS = setOf("call", "calls", "calling", "video", "audio", "voice", "dial", "কল", "ভিডিও", "অডিও", "ভয়েস", "ডায়াল", "ফোন", "phone")
+    private val SMS_WORDS = setOf("এসএমএস", "sms", "টেক্সট")
+    private val AFTER_VERB = setOf("করো", "কর", "দাও", "যে", "that", "করে", "দিন", "প্লিজ", "please")
+    private val LEAD_WORDS = setOf("এ", "তে", "মেসেজ", "মেসেজে", "message", "msg", "to", "টু")
     private val MSG_VERBS = setOf(
         "লেখো", "লিখো", "লেখ", "লিখ", "লিখুন", "লেখেন", "পাঠাও", "পাঠান", "পাঠিয়ে", "বলো", "বল", "জানাও",
         "send", "text", "message", "msg", "tell", "মেসেজ", "মেসেজে"
@@ -611,7 +615,15 @@ object Engine {
             .map { it.replaceFirstChar { c -> c.uppercase() } }.distinct()
     }
 
-    private fun message(t: List<String>, said: String, installed: List<Commands.App>): Cmd? {
+    private fun message(t0: List<String>, said0: String, installed: List<Commands.App>): Cmd? {
+        // "আকাশ কে বলো hi" (কে আলাদা শব্দ) → "আকাশকে বলো hi"
+        var t = t0
+        var said = said0
+        val ki = t.indexOf("কে")
+        if (ki in 1..4) {
+            t = t.toMutableList().also { it[ki - 1] = it[ki - 1] + "কে"; it.removeAt(ki) }
+            said = said.replaceFirst(Regex("\\s+কে(?=\\s|$)"), "কে")
+        }
         // বাংলা: "রাহিমকে (হোয়াটসঅ্যাপে/মেসেঞ্জারে) লেখো আমি আসছি"
         val idx = t.indexOfFirst { it.length >= 4 && it.endsWith("কে") }
         if (idx in 0..2) {
@@ -620,6 +632,7 @@ object Engine {
             for (w in t.subList(0, idx)) {
                 val ak = appKeyOf(w)
                 if (ak != null) app = ak
+                else if (w in setOf("msg", "message", "মেসেজ", "মেসেজে", "to", "টু")) continue
                 else if (w in MSG_VERBS || w in FILLER || w in OPEN) return null
                 else parts.add(w)
             }
@@ -632,14 +645,34 @@ object Engine {
                 val ak = appKeyOf(w)
                 if (ak != null) { app = ak; continue }
                 if (skeleton(w) == "fsbk") return null
-                if (w in setOf("এসএমএস", "sms", "টেক্সট")) sms = true
+                if (w in SMS_WORDS) sms = true
                 if (w in MSG_VERBS) { vi = k; break }
-                if (k > 2) return null
+                if (k > 2) break
             }
-            if (vi < 0) return null
-            var start = idx + 1 + vi + 1
-            while (start < t.size && t[start] in setOf("করো", "কর", "দাও", "যে", "that", "করে")) start++
-            val text = textAfter(said, t, start) ?: return null
+            var text: String? = null
+            if (vi >= 0) {
+                // "আকাশকে বলো hi" — ক্রিয়া আগে, লেখা পরে
+                var start = idx + 1 + vi + 1
+                while (start < t.size && t[start] in AFTER_VERB) start++
+                text = textAfter(said, t, start)
+            }
+            if (text == null) {
+                // "আকাশকে hi বলো" / "Cat কে আমি আসছি বলো" — লেখা আগে, ক্রিয়া শেষে
+                var end = t.size
+                while (end > idx + 1 && t[end - 1] in AFTER_VERB) end--
+                if (end > idx + 2 && t[end - 1] in MSG_VERBS) {
+                    var s0 = idx + 1
+                    while (s0 < end - 1) {
+                        val ak = appKeyOf(t[s0])
+                        if (ak != null) app = ak
+                        else if (t[s0] in SMS_WORDS) sms = true
+                        else if (t[s0] !in LEAD_WORDS) break
+                        s0++
+                    }
+                    if (s0 < end - 1) text = textBetween(said, t, s0, end - 1)
+                }
+            }
+            if (text == null) return null
             return Cmd.Message(name, text, sms, app)
         }
         // ইংরেজি: "send message to rahim i am coming" / "whatsapp rahim hello" / "messenger rahim hello"
@@ -651,6 +684,8 @@ object Engine {
                 if (t[p] == "messenger") app = "messenger"
                 p++
             }
+            // "whatsapp call cat" / "whatsapp video call cat" মেসেজ নয়, কল
+            if (p < t.size && t[p] in CALL_WORDS) return null
             if (p + 1 >= t.size) return null
             val name = t[p]
             var s = p + 1
@@ -671,6 +706,21 @@ object Engine {
             count += tokens(w).size
         }
         return t.drop(s).joinToString(" ").takeIf { it.isNotBlank() }
+    }
+
+    /** টোকেন s..e-1 (e বাদ) পর্যন্ত অংশ — মূল বাক্য থেকে, বিরামচিহ্ন/বড়হাতের অক্ষর অক্ষত */
+    private fun textBetween(said: String, t: List<String>, s: Int, e: Int): String? {
+        if (s >= e || s >= t.size) return null
+        val words = said.trim().split(Regex("\\s+"))
+        var count = 0
+        val picked = ArrayList<String>()
+        for (w in words) {
+            val n = tokens(w).size
+            if (n > 0 && count >= s && count < e) picked.add(w)
+            count += n
+        }
+        val r = picked.joinToString(" ").trim()
+        return if (r.isNotBlank()) r else t.subList(s, minOf(e, t.size)).joinToString(" ").takeIf { it.isNotBlank() }
     }
 
     private fun call(t: List<String>, said: String): Cmd? {

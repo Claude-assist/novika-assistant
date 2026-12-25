@@ -79,6 +79,22 @@ class EngineTest {
         assertEquals("রাহিম", mm2.who)
     }
 
+    @Test fun directMessageSpacedKe() {
+        val a = p("Whatsapp msg আকাশ কে বলো Hi") as Engine.Cmd.Message
+        assertEquals("আকাশ", a.who)
+        assertEquals("Hi", a.text)
+        assertEquals("whatsapp", a.app)
+        val b = p("whatsapp msg akash কে বলো hi") as Engine.Cmd.Message
+        assertEquals("akash", b.who)
+        assertEquals("hi", b.text)
+        val c = p("হোয়াটসঅ্যাপ মেসেজ রাহিম কে বলো আমি আসছি") as Engine.Cmd.Message
+        assertEquals("রাহিম", c.who)
+        assertEquals("আমি আসছি", c.text)
+        val d = p("msg আকাশ কে বলো hi") as Engine.Cmd.Message
+        assertEquals("আকাশ", d.who)
+        assertEquals("hi", d.text)
+    }
+
     @Test fun callsAndNavigation() {
         assertEquals("রাহিম", (p("রাহিমকে কল করো") as Engine.Cmd.Call).who)
         assertEquals("rahim", (p("call rahim") as Engine.Cmd.Call).who)
@@ -192,5 +208,42 @@ class EngineTest {
         val trig = "আমার মা কে Whatsap এ অডিও কল দাও"
         assertTrue(QA.score(trig, "মাকে হোয়াটসঅ্যাপে অডিও কল দাও") >= 0.5)
         assertTrue(QA.score(trig, "ফেসবুক খোলো") < 0.5)
+    }
+
+    @Test fun whatsappCallsAreNotMessages() {
+        val a = p("Whatsapp call Cat") as Engine.Cmd.Call
+        assertEquals("cat", a.who); assertEquals("whatsapp", a.app); assertEquals(false, a.video)
+        val b = p("whatsapp video call cat") as Engine.Cmd.Call
+        assertEquals("cat", b.who); assertEquals(true, b.video); assertEquals("whatsapp", b.app)
+        val c = p("whatsapp audio call cat") as Engine.Cmd.Call
+        assertEquals("cat", c.who); assertEquals(false, c.video); assertEquals("whatsapp", c.app)
+        val d = p("Whatsap call Cat") as Engine.Cmd.Call
+        assertEquals("cat", d.who); assertEquals("whatsapp", d.app)
+        val e = p("ক্যাটকে হোয়াটসঅ্যাপে ভিডিও কল করো") as Engine.Cmd.Call
+        assertEquals("ক্যাট", e.who); assertEquals(true, e.video)
+        val f = p("Cat কে Whatsapp এ কল দাও") as Engine.Cmd.Call
+        assertEquals("cat", f.who); assertEquals("whatsapp", f.app)
+    }
+
+    @Test fun messageTextBeforeVerb() {
+        val a = p("Whatsapp msg Cat কে Hi বলো") as Engine.Cmd.Message
+        assertEquals("cat", a.who); assertEquals("Hi", a.text); assertEquals("whatsapp", a.app)
+        val b = p("রাহিমকে আমি আসছি বলো") as Engine.Cmd.Message
+        assertEquals("রাহিম", b.who); assertEquals("আমি আসছি", b.text)
+        val c = p("Cat কে হোয়াটসঅ্যাপে hello বলো") as Engine.Cmd.Message
+        assertEquals("cat", c.who); assertEquals("hello", c.text)
+        assertNull((p("রাহিমকে কল করো") as? Engine.Cmd.Message))
+    }
+
+    @Test fun nicknameMatching() {
+        assertEquals(100, Nicknames.score("Cat", "cat"))
+        assertTrue(Nicknames.score("Cat", "ক্যাট") >= 88)
+        assertTrue(Nicknames.score("Cat", "ক্যাটকে") >= 80)
+        assertEquals(0, Nicknames.score("Cat", "Rahim"))
+        val list = listOf(Nicknames.N("Cat", "Akash Rahman", "01711223344"), Nicknames.N("মা", "Mother", "01811223344"))
+        assertEquals("Akash Rahman", Nicknames.find(list, "ক্যাট")?.name)
+        assertEquals("Mother", Nicknames.find(list, "মা")?.name)
+        assertEquals("Mother", Nicknames.find(list, "মাকে")?.name)
+        assertNull(Nicknames.find(list, "রাহিম"))
     }
 }

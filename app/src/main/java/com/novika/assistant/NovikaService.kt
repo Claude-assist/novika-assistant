@@ -113,6 +113,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     override fun onServiceConnected() {
         instance = this
+        Diag.init(this)
+        Diag.log("service", "সার্ভিস চালু")
         tts = TextToSpeech(this, this)
         main.post { buildOverlay(); refreshBubble() }
     }
@@ -230,6 +232,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
      * ধাপ: ১) AI ছাড়া ইঞ্জিন  ২) স্ক্রিনের লেখার সাথে মিলিয়ে ক্লিক  ৩) তবেই AI।
      */
     fun handleCommand(alts: List<String>) {
+        Diag.log("শুনলাম", alts.joinToString(" | ").take(300))
         Thread {
             try {
                 if (!numberMode) {
@@ -254,6 +257,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                     if (c != null) { cmd = c; said = a; break }
                 }
                 if (cmd != null) {
+                    Diag.log("বুঝলাম", Engine.describe(cmd))
                     if (cmd != Engine.Cmd.Stop) status("বুঝেছি: ${Engine.describe(cmd)}")
                     exec(cmd)
                     return@Thread
@@ -265,6 +269,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 }
                 startTask(alts[0])
             } catch (e: Exception) {
+                Diag.log("ERROR", e.javaClass.simpleName + ": " + e.message + "\n" + e.stackTrace.take(5).joinToString("\n") { "   at $it" })
                 flash("সমস্যা: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 // নম্বর মোডে মাইক নিজে থেকেই আবার চালু হয়
@@ -345,6 +350,16 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val what = if (typed.isNotBlank()) "“${typed.take(100)}” — “$label”" else "“$label”"
         if (soft) return confirmSoft("চাপছি: $what")
         return Commands.isYes(ask("$what চাপব? হ্যাঁ বা না বলুন"))
+    }
+
+    /**
+     * স্পষ্ট ভয়েস মেসেজ কমান্ড ("আকাশ কে বলো hi"): কোনো প্রশ্ন বা অপেক্ষা ছাড়াই সঙ্গে সঙ্গে পাঠায়।
+     * শুধু সেটিংসে "পাঠানোর আগে জিজ্ঞেস করো" চালু থাকলে হ্যাঁ/না জিজ্ঞেস করে।
+     */
+    private fun confirmSend(what: String): Boolean {
+        if (prefs().getBoolean("askBeforeSend", false)) return Commands.isYes(ask("$what — করব? হ্যাঁ বা না বলুন"))
+        main.post { showBox(what) }
+        return true
     }
 
     /** নরম নিশ্চিতকরণ: ৩ সেকেন্ড প্রিভিউ, থামাতে না বললে এগোয়। false = থামানো হয়েছে */
@@ -698,6 +713,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private fun resolveNumber(who: String): Contacts.C? {
         val digits = who.map { if (it in '০'..'৯') ('0' + (it - '০')) else it }.filter { it.isDigit() }.joinToString("")
         if (digits.length >= 7) return Contacts.C(who, digits)
+        // আগে ডাকনাম (Cat → নির্দিষ্ট কন্টাক্ট), তারপর কন্টাক্টের নামে মেলানো
+        Nicknames.find(this, who)?.let { return Contacts.C(it.name, it.number) }
         return Contacts.find(this, who)
     }
 
@@ -718,32 +735,46 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (c.app != null) { chatCall(c); return }
         val r = resolveNumber(c.who)
         if (r == null) { contactHelp(c.who); return }
-        if (!confirmSoft("কল করছি: ${r.name} (${r.number})")) { flash("বাতিল করলাম"); return }
+        if (!confirmSend("কল করছি: ${r.name} (${r.number})")) { flash("বাতিল করলাম"); return }
         val uri = Uri.parse("tel:" + Uri.encode(r.number))
         val action = if (has(android.Manifest.permission.CALL_PHONE)) Intent.ACTION_CALL else Intent.ACTION_DIAL
         val ok = runCatching { startActivity(Intent(action, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         if (!ok) flash("কল করা গেল না")
     }
 
-    /** WhatsApp/Messenger-এ অডিও বা ভিডিও কল */
+    /** WhatsApp/Messenger-এ অডিও বা ভিডিও কল — কোনো প্রশ্ন ছাড়াই */
     private fun chatCall(c: Engine.Cmd.Call) {
         val app = c.app ?: "whatsapp"
         val pkg = chatPkg(app)
         if (pkg == null) { flash("${appName(app)} ইনস্টল নেই"); return }
         val kind = if (c.video) "ভিডিও" else "অডিও"
-        if (!confirmSoft("${appName(app)} $kind কল: ${c.who}")) { flash("বাতিল করলাম"); return }
-        if (openChat(app, pkg, c.who, null) == 0) { flash("“${c.who}” নামে চ্যাট খুঁজে পাইনি"); return }
-        val syns = if (c.video) listOf("video call", "ভিডিও কল") else listOf("voice call", "audio call", "ভয়েস কল", "অডিও কল")
+        if (!confirmSend("${appName(app)} $kind কল: ${c.who}")) { flash("বাতিল করলাম"); return }
+        Diag.log("chatCall", "${c.who} → $app $kind")
+        if (openChat(app, pkg, c.who, null) == 0) { flash("“${c.who}” নামে চ্যাট খুঁজে পাইনি। ☰ → Nicknames-এ ডাকনাম দিন"); return }
+        val syns = if (c.video) listOf("video call", "ভিডিও কল", "video chat") else listOf("voice call", "audio call", "ভয়েস কল", "অডিও কল", "phone call")
         var node: AccessibilityNodeInfo? = null
-        for (k in 0 until 5) {
+        for (k in 0 until 6) {
             node = findLabel(syns)
             if (node != null) break
             Thread.sleep(700)
         }
-        if (node == null) { flash("কল বাটন পাইনি"); return }
+        if (node == null) {
+            // কিছু ভার্সনে একটাই "Call" আইকন থাকে — চাপলে মেনু আসে, সেখান থেকে বাছি
+            val single = findLabel(listOf("call", "কল"), exact = true)
+            if (single != null && tap(single)) {
+                Thread.sleep(1000)
+                node = findLabel(syns) ?: findLabel(if (c.video) listOf("video", "ভিডিও") else listOf("voice", "audio", "ভয়েস", "অডিও"), exact = true)
+            }
+        }
+        if (node == null) { flash("কল বাটন পাইনি (WhatsApp-এর আইকন বদলে থাকতে পারে)। ☰ → লগ দেখুন"); return }
         tap(node)
-        Thread.sleep(1500)
-        findLabel(listOf("call", "start call", "কল"), exact = true)?.let { tap(it) }
+        // নিশ্চিতকরণ ডায়ালগ এলে "Call" চাপি
+        for (k in 0 until 4) {
+            Thread.sleep(800)
+            val ok = findLabel(listOf("call", "start call", "voice call", "video call", "কল", "কল করুন"), exact = true)
+            if (ok != null && !ok.isEditable) { tap(ok); break }
+            if (readScreen().texts.any { Engine.norm(it).let { t -> t.contains("calling") || t.contains("ringing") || t.contains("কল করা হচ্ছে") } }) break
+        }
         flash("${c.who}-কে $kind কল করছি")
     }
 
@@ -751,13 +782,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (m.sms) {
             val c = resolveNumber(m.who)
             if (c == null) { contactHelp(m.who); return }
-            if (!confirmSoft("পাঠাচ্ছি → ${c.name}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
+            if (!confirmSend("পাঠাচ্ছি → ${c.name}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
             sendSms(c, m.text)
             return
         }
         val pkg = chatPkg(m.app)
         if (pkg == null) { flash("${appName(m.app)} ইনস্টল নেই"); return }
-        if (!confirmSoft("${appName(m.app)}-এ পাঠাচ্ছি → ${m.who}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
+        if (!confirmSend("${appName(m.app)}-এ পাঠাচ্ছি → ${m.who}: “${m.text.take(80)}”")) { flash("বাতিল করলাম"); return }
         val r = openChat(m.app, pkg, m.who, m.text)
         if (r == 0) { flash("“${m.who}” নামে চ্যাট খুঁজে পাইনি"); return }
         if (r == 2) {
@@ -777,9 +808,11 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
      * চ্যাট খোলে। ফল: 0 = পারেনি, 1 = খুলেছে ও মেসেজ আগে থেকেই লেখা (wa.me), 2 = শুধু চ্যাট খুলেছে।
      * নাম কন্টাক্টে পেলে সরাসরি নম্বরে; না পেলে অ্যাপের সার্চে বাংলা + সম্ভাব্য English বানানে (আকাশ → Akash, Akas…) খোঁজে।
      */
-    private fun openChat(app: String, pkg: String, who: String, text: String?): Int {
+    private fun openChat(app: String, pkg: String, who0: String, text: String?): Int {
+        // ডাকনাম থাকলে অ্যাপের সার্চেও আসল কন্টাক্ট-নামে খুঁজি
+        val who = Nicknames.find(this, who0)?.name ?: who0
         if (app == "whatsapp") {
-            val c = resolveNumber(who)
+            val c = resolveNumber(who0)
             if (c != null) {
                 val q = if (text != null) "?text=" + Uri.encode(text) else ""
                 val uri = Uri.parse("https://wa.me/${Contacts.intl(c.number)}$q")
@@ -796,7 +829,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (!launch(pkg)) return 0
         waitForPkg(pkg, 8000)
         Thread.sleep(1600)
-        val variants = (listOf(who) + Engine.latinVariants(who)).distinct().take(7)
+        val variants = (listOf(who, who0) + Engine.latinVariants(who) + Engine.latinVariants(who0)).distinct().take(8)
         for (v in variants) {
             var field = findSearchField()
             if (field == null) {
@@ -1236,6 +1269,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun flash(message: String) {
+        Diag.log("msg", message)
         main.post {
             showBox(message)
             setButtons(emptyList())
