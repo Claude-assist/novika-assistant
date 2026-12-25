@@ -117,7 +117,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null && recSteps != null) recordEvent(event)
+        if (event != null && recSteps != null && !recRaw) recordEvent(event)
         if (!numberMode || voiceOpen || event == null) return
         val t = event.eventType
         if (t != AccessibilityEvent.TYPE_VIEW_SCROLLED && t != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
@@ -1307,6 +1307,12 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     // ---------------- Macro চালানো ----------------
 
     fun runMacro(m: Macros.Macro) {
+        val raw = m.steps.any { it.t == "gesture" }
+        if (raw) overlaysTouchable(false)
+        try { runMacroInner(m) } finally { if (raw) overlaysTouchable(true) }
+    }
+
+    private fun runMacroInner(m: Macros.Macro) {
         val mark = stopCounter
         val apps = installedApps()
         main.post { setButtons(listOf(stopPair())) }
@@ -1316,7 +1322,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             val ok = runStep(st, apps, mark)
             if (stopCounter != mark) { flash("থামালাম"); return }
             if (!ok) { flash("“${m.name}” ${i + 1} নম্বর ধাপে আটকে গেল: ${Macros.describe(st)}"); return }
-            Thread.sleep(900)
+            if (st.t != "gesture") Thread.sleep(900)
         }
         finishTask("“${m.name}” শেষ")
     }
@@ -1347,6 +1353,17 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             "home" -> return home()
             "enter" -> { pressEnterFocused(); return true }
             "search" -> return doSearch(st.a, null)
+            "gesture" -> {
+                val delay = (st.b.toLongOrNull() ?: 0L).coerceIn(0L, 15000L)
+                var w = 0L
+                while (w < delay && stopCounter == mark) { Thread.sleep(50); w += 50 }
+                val m = resources.displayMetrics
+                val sx = if (st.x > 0) m.widthPixels.toFloat() / st.x else 1f
+                val sy = if (st.y > 0) m.heightPixels.toFloat() / st.y else 1f
+                val pts = Macros.gesturePoints(st.a).map { Triple(it.first * sx, it.second * sy, it.third) }
+                playGesture(pts, st.n.toLong())
+                return true
+            }
         }
         return false
     }
@@ -1383,7 +1400,16 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var recPill: LinearLayout? = null
     private var recCount: TextView? = null
 
-    fun startRecording() {
+    @Volatile private var recRaw = false
+    private var rawView: RawView? = null
+    private var rawLp: WindowManager.LayoutParams? = null
+    private var lastRecEnd = 0L
+    private var boxLp: WindowManager.LayoutParams? = null
+
+    fun startRecording(raw: Boolean = false) {
+        recRaw = raw
+        lastRecEnd = android.os.SystemClock.uptimeMillis()
+        if (raw) main.post { showRawOverlay() }
         recSteps = ArrayList()
         recLastPkg = ""
         recLastScrollAt = 0L
@@ -1391,6 +1417,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun addRec(st: Macros.Step) {
+        lastRecEnd = android.os.SystemClock.uptimeMillis()
         recSteps?.add(st)
         main.post { recCount?.text = "● REC ${recSteps?.size ?: 0}" }
     }
@@ -1413,6 +1440,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             setOnClickListener { a() }
         }
         pill.addView(btn("⬅") { addRec(Macros.Step("back")); back() })
+        pill.addView(btn("🏠") { addRec(Macros.Step("home")); home() })
         pill.addView(btn("⏳") { addRec(Macros.Step("wait", n = 2)); flash("২ সেকেন্ড অপেক্ষা যোগ হলো") })
         pill.addView(btn("💾 Save") { stopRecording(true) })
         pill.addView(btn("✖") { stopRecording(false) })
@@ -1435,7 +1463,9 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private fun stopRecording(save: Boolean) {
         val steps = recSteps ?: return
         recSteps = null
+        recRaw = false
         hideRecPill()
+        hideRawOverlay()
         if (save) {
             prefs().edit().putString("macro_recorded", Macros.stepsToJson(steps)).putString("pending_page", "medit").apply()
             runCatching {
@@ -1443,6 +1473,92 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             }
             flash("${steps.size}টি ধাপ রেকর্ড হলো")
         } else flash("রেকর্ড বাতিল")
+    }
+
+    private fun showRawOverlay() {
+        hideRawOverlay()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val v = RawView(this)
+        v.setBackgroundColor(0x14FFFFFF)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        v.onGesture = { pts, dur -> onRawGesture(pts, dur) }
+        wm.addView(v, lp)
+        rawView = v
+        rawLp = lp
+    }
+
+    private fun hideRawOverlay() {
+        rawView?.let { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } }
+        rawView = null
+    }
+
+    private fun setRawTouchable(t: Boolean) {
+        val v = rawView ?: return
+        val lp = rawLp ?: return
+        lp.flags = if (t) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(v, lp) }
+    }
+
+    /** আঙুল ছাড়ার পর: ধরা পথটি রেকর্ডে রাখে এবং হুবহু অ্যাপে চালিয়ে দেয় */
+    private fun onRawGesture(pts: List<Triple<Float, Float, Long>>, dur: Long) {
+        if (pts.isEmpty()) return
+        val m = resources.displayMetrics
+        var use = pts
+        if (use.size > 60) {
+            val out = ArrayList<Triple<Float, Float, Long>>()
+            val step = (use.size - 1).toDouble() / 59
+            for (i in 0 until 60) out.add(use[Math.round(i * step).toInt()])
+            use = out
+        }
+        val startUp = android.os.SystemClock.uptimeMillis() - dur
+        val delay = (startUp - lastRecEnd).coerceIn(0L, 15000L)
+        addRec(Macros.Step("gesture", a = Macros.encodePoints(use), b = delay.toString(), n = dur.toInt(), x = m.widthPixels, y = m.heightPixels))
+        setRawTouchable(false)
+        Thread {
+            playGesture(use, dur)
+            main.post {
+                setRawTouchable(true)
+                lastRecEnd = android.os.SystemClock.uptimeMillis()
+            }
+        }.start()
+    }
+
+    /** পথ ধরে আঙুল টেনে দেয় এবং শেষ হওয়া পর্যন্ত অপেক্ষা করে */
+    private fun playGesture(pts: List<Triple<Float, Float, Long>>, dur: Long): Boolean {
+        if (pts.isEmpty()) return false
+        val path = Path()
+        pts.forEachIndexed { i, p -> if (i == 0) path.moveTo(p.first, p.second) else path.lineTo(p.first, p.second) }
+        if (pts.size == 1) path.lineTo(pts[0].first, pts[0].second)
+        val d = dur.coerceIn(30L, 20000L)
+        val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, d)).build()
+        val latch = CountDownLatch(1)
+        val ok = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sent = dispatchGesture(g, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) { ok.set(true); latch.countDown() }
+            override fun onCancelled(gestureDescription: GestureDescription?) { latch.countDown() }
+        }, null)
+        if (!sent) return false
+        latch.await(d + 2500, TimeUnit.MILLISECONDS)
+        return ok.get()
+    }
+
+    private fun overlaysTouchable(t: Boolean) {
+        main.post {
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            for ((v, lp) in listOf<Pair<View?, WindowManager.LayoutParams?>>(box to boxLp, bubble to bubbleLp)) {
+                if (v == null || lp == null) continue
+                lp.flags = if (t) lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                else lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { wm.updateViewLayout(v, lp) }
+            }
+        }
     }
 
     private fun launcherPkg(): String =
@@ -1540,6 +1656,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             y = (96 * density).toInt()
         }
         wm.addView(b, lp)
+        boxLp = lp
         box = b
         statusView = s
         buttonRow = row

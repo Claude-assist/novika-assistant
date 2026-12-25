@@ -21,8 +21,30 @@ object Macros {
         "home" -> "🏠 হোম"
         "enter" -> "↵ এন্টার"
         "search" -> "🔎 সার্চ: ${s.a}"
+        "gesture" -> {
+            val pts = gesturePoints(s.a)
+            if (pts.isEmpty()) "✋ টাচ" else {
+                val f = pts.first(); val l = pts.last()
+                val dist = Math.hypot((l.first - f.first).toDouble(), (l.second - f.second).toDouble())
+                val delay = s.b.toLongOrNull() ?: 0L
+                val core = if (dist < 30 && s.n < 500) "👆 ট্যাপ (${f.first.toInt()}, ${f.second.toInt()})"
+                else if (dist < 30) "👆 লং-প্রেস (${f.first.toInt()}, ${f.second.toInt()}) ${s.n}ms"
+                else "✋ সোয়াইপ (${f.first.toInt()}, ${f.second.toInt()}) → (${l.first.toInt()}, ${l.second.toInt()}) ${s.n}ms"
+                core + " · ⏱ ${delay}ms পরে"
+            }
+        }
         else -> s.t
     }
+
+    /** "x:y:t|x:y:t" → বিন্দুর তালিকা */
+    fun gesturePoints(a: String): List<Triple<Float, Float, Long>> =
+        a.split("|").mapNotNull {
+            val p = it.split(":")
+            if (p.size < 3) null else Triple(p[0].toFloatOrNull() ?: return@mapNotNull null, p[1].toFloatOrNull() ?: return@mapNotNull null, p[2].toLongOrNull() ?: 0L)
+        }
+
+    fun encodePoints(pts: List<Triple<Float, Float, Long>>): String =
+        pts.joinToString("|") { "${it.first.toInt()}:${it.second.toInt()}:${it.third}" }
 
     fun stepToJson(s: Step): JSONObject = JSONObject().put("t", s.t).put("a", s.a).put("b", s.b).put("n", s.n).put("x", s.x).put("y", s.y)
 
