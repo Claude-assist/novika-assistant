@@ -62,6 +62,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     companion object {
         @Volatile var lastHeard = ""
         @Volatile var instance: NovikaService? = null
+        @Volatile var banglaVoice = true
 
         // টাকা-পয়সার অ্যাপে নোভিকা কিছু পড়বে বা চাপবে না
         val BLOCKED = listOf(
@@ -117,7 +118,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event != null && recSteps != null && !recRaw) recordEvent(event)
+        if (event != null && recSteps != null && !recRaw && !recPick) recordEvent(event)
         if (!numberMode || voiceOpen || event == null) return
         val t = event.eventType
         if (t != AccessibilityEvent.TYPE_VIEW_SCROLLED && t != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
@@ -159,7 +160,10 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) return
-        ttsReady = tts?.setLanguage(Locale("bn", "BD"))?.let { it >= TextToSpeech.LANG_AVAILABLE } ?: false
+        val e = tts ?: return
+        banglaVoice = Speaker.banglaOk(e)
+        if (!banglaVoice) e.setLanguage(Locale.getDefault())
+        ttsReady = true
     }
 
     // ---------------- ভয়েস (মাইক বাটন চাপলে) ----------------
@@ -1283,24 +1287,22 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     @Volatile private var reminderStop = false
 
     /** সময় হলে ডাকা হয়: শব্দ + ভয়েসে ৩ বার পড়ে শোনায় (“ঠিক আছে” চাপলে থামে) */
+    private var remindHandle: Speaker.Handle? = null
+
     fun remind(text: String) {
         reminderStop = false
+        remindHandle?.stop()
         main.post {
             showBox("⏰ রিমাইন্ডার: $text")
-            setButtons(listOf("✔ ঠিক আছে" to { reminderStop = true; tts?.stop(); hideLater(300) }))
+            setButtons(listOf("✔ ঠিক আছে" to { reminderStop = true; remindHandle?.stop(); hideLater(300) }))
         }
         Thread {
             runCatching {
                 RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play()
             }
             Thread.sleep(1200)
-            for (k in 0 until 3) {
-                if (reminderStop) break
-                speak("রিমাইন্ডার। $text")
-                var w = 0
-                while (w < 80 && !reminderStop) { Thread.sleep(100); w++ }
-            }
-            hideLater(20000)
+            if (!reminderStop) remindHandle = Speaker.speak(this, text, 3)
+            hideLater(25000)
         }.start()
     }
 
@@ -1341,6 +1343,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 return openChat(st.a, pkg, st.b, null) != 0
             }
             "click" -> return clickStep(st)
+            "tap" -> return tapStep(st)
             "scroll" -> return perform(if (st.a == "up") Commands.Local.SCROLL_UP else Commands.Local.SCROLL_DOWN)
             "wait" -> {
                 var w = 0
@@ -1387,7 +1390,40 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 Thread.sleep(900)
             }
         }
-        if (st.x > 0 && st.y > 0) return swipePath(st.x.toFloat(), st.y.toFloat(), st.x.toFloat(), st.y.toFloat(), 60)
+        if (st.a.isBlank() && st.x > 0 && st.y > 0) return swipePath(st.x.toFloat(), st.y.toFloat(), st.x.toFloat(), st.y.toFloat(), 60)
+        return false   // নাম থাকলে কিন্তু পাওয়া না গেলে ভুল জায়গায় ট্যাপ না করে থেমে যায়
+    }
+
+    /** “+” দিয়ে বানানো এলিমেন্ট-ট্যাপ: আইডি/নাম দিয়ে খুঁজে চাপে; না পেলে থেমে যায় */
+    private fun tapStep(st: Macros.Step): Boolean {
+        val pkg = st.b.substringBefore("|")
+        val id = st.b.substringAfter("|", "")
+        if (pkg.isNotBlank() && !waitForPkg(pkg, 6000)) return false
+        for (k in 0 until 5) {
+            val nodes = allNodes()
+            var cand = if (id.isNotBlank()) nodes.filter { it.viewIdResourceName == id } else emptyList()
+            var node: AccessibilityNodeInfo? =
+                if (cand.size > 1 && st.a.isNotBlank()) cand.maxByOrNull { Engine.Match.score(st.a, fullLabel(it)) } else cand.firstOrNull()
+            if (node == null && st.a.isNotBlank()) {
+                var bs = 0
+                for (n in nodes) {
+                    val sc = Engine.Match.score(st.a, fullLabel(n))
+                    if (sc > bs) { bs = sc; node = n }
+                }
+                if (bs < 70) node = null
+            }
+            if (node != null) {
+                val label = fullLabel(node)
+                if (!allowAction(label)) return false
+                if (node.isEditable) {
+                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    return node.performAction(AccessibilityNodeInfo.ACTION_CLICK) || tap(node)
+                }
+                return tap(node)
+            }
+            if (id.isBlank() && st.a.isBlank() && st.x > 0) return swipePath(st.x.toFloat(), st.y.toFloat(), st.x.toFloat(), st.y.toFloat(), 60)
+            Thread.sleep(900)
+        }
         return false
     }
 
@@ -1401,6 +1437,9 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     private var recCount: TextView? = null
 
     @Volatile private var recRaw = false
+    @Volatile private var recPick = false
+    private var pickMenu: LinearLayout? = null
+    private var pickCapture: View? = null
     private var rawView: RawView? = null
     private var rawLp: WindowManager.LayoutParams? = null
     private var lastRecEnd = 0L
@@ -1439,9 +1478,13 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             setPadding((12 * d).toInt(), (6 * d).toInt(), (6 * d).toInt(), (6 * d).toInt())
             setOnClickListener { a() }
         }
-        pill.addView(btn("⬅") { addRec(Macros.Step("back")); back() })
-        pill.addView(btn("🏠") { addRec(Macros.Step("home")); home() })
-        pill.addView(btn("⏳") { addRec(Macros.Step("wait", n = 2)); flash("২ সেকেন্ড অপেক্ষা যোগ হলো") })
+        if (recPick) {
+            pill.addView(btn("＋ যোগ") { showPickMenu() })
+        } else {
+            pill.addView(btn("⬅") { addRec(Macros.Step("back")); back() })
+            pill.addView(btn("🏠") { addRec(Macros.Step("home")); home() })
+            pill.addView(btn("⏳") { addRec(Macros.Step("wait", n = 2)); flash("২ সেকেন্ড অপেক্ষা যোগ হলো") })
+        }
         pill.addView(btn("💾 Save") { stopRecording(true) })
         pill.addView(btn("✖") { stopRecording(false) })
         val lp = WindowManager.LayoutParams(
@@ -1464,8 +1507,10 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         val steps = recSteps ?: return
         recSteps = null
         recRaw = false
+        recPick = false
         hideRecPill()
         hideRawOverlay()
+        main.post { hidePickMenu(); hidePickCapture() }
         if (save) {
             prefs().edit().putString("macro_recorded", Macros.stepsToJson(steps)).putString("pending_page", "medit").apply()
             runCatching {
@@ -1473,6 +1518,144 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             }
             flash("${steps.size}টি ধাপ রেকর্ড হলো")
         } else flash("রেকর্ড বাতিল")
+    }
+
+    /** “+” পদ্ধতি: আপনি স্বাভাবিকভাবে অ্যাপ চালান; যে ধাপ সেভ করতে চান সেটার আগে ＋ চাপেন */
+    fun startPick() {
+        recPick = true
+        recRaw = false
+        recSteps = arrayListOf(Macros.Step("home"))
+        recLastPkg = ""
+        main.post {
+            showRecPill()
+            recCount?.text = "● ধাপ 1"
+        }
+        home()
+        flash("হোমে এলাম। অ্যাপ খুঁজে ＋ চাপুন → “এলিমেন্ট ট্যাপ” → অ্যাপে ট্যাপ করুন")
+    }
+
+    private fun hidePickMenu() {
+        pickMenu?.let { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } }
+        pickMenu = null
+    }
+
+    private fun hidePickCapture() {
+        pickCapture?.let { runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } }
+        pickCapture = null
+    }
+
+    private fun showPickMenu() {
+        hidePickMenu()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val d = resources.displayMetrics.density
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((8 * d).toInt(), (8 * d).toInt(), (8 * d).toInt(), (8 * d).toInt())
+            background = GradientDrawable().apply { setColor(0xF2141830.toInt()); cornerRadius = 16 * d }
+        }
+        fun item(t: String, a: () -> Unit) {
+            col.addView(TextView(this).apply {
+                text = t; textSize = 15f; setTextColor(Color.WHITE)
+                setPadding((16 * d).toInt(), (10 * d).toInt(), (16 * d).toInt(), (10 * d).toInt())
+                setOnClickListener { hidePickMenu(); a() }
+            })
+        }
+        item("👆 এলিমেন্ট ট্যাপ — এরপর যেটায় ট্যাপ করবেন সেটা সেভ হবে") { armPick() }
+        item("⬇ স্ক্রল নিচে") { addRec(Macros.Step("scroll", a = "down")); Thread { perform(Commands.Local.SCROLL_DOWN) }.start() }
+        item("⬆ স্ক্রল ওপরে") { addRec(Macros.Step("scroll", a = "up")); Thread { perform(Commands.Local.SCROLL_UP) }.start() }
+        item("⌨ ফিল্ডে এখন যা লেখা আছে সেটা সেভ") {
+            Thread {
+                val t = editTarget()?.text?.toString() ?: ""
+                if (t.isBlank()) flash("আগে ফিল্ডে লিখুন, তারপর এটা চাপুন")
+                else { addRec(Macros.Step("type", a = t)); flash("লেখা সেভ হলো: $t") }
+            }.start()
+        }
+        item("↵ এন্টার/সার্চ চাপা") { addRec(Macros.Step("enter")); Thread { pressEnterFocused() }.start() }
+        item("⏳ ২ সেকেন্ড অপেক্ষা") { addRec(Macros.Step("wait", n = 2)) }
+        item("⬅ পেছনে") { addRec(Macros.Step("back")); back() }
+        item("🏠 হোম") { addRec(Macros.Step("home")); home() }
+        item("✖ বন্ধ করুন") {}
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; y = (100 * d).toInt() }
+        wm.addView(col, lp)
+        pickMenu = col
+    }
+
+    /** পরের একটি ট্যাপ আটকে ধরে (অ্যাপে যায় না), ওই জায়গার এলিমেন্ট চিনে সেভ করে ও চালিয়ে দেয় */
+    private fun armPick() {
+        hidePickCapture()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val d = resources.displayMetrics.density
+        val fl = FrameLayout(this)
+        fl.setBackgroundColor(0x33000000)
+        fl.addView(TextView(this).apply {
+            text = "যে বাটন/আইকন সেভ করতে চান সেটিতে ট্যাপ করুন"
+            setTextColor(Color.WHITE); textSize = 16f; gravity = Gravity.CENTER
+            setPadding((24 * d).toInt(), (8 * d).toInt(), (24 * d).toInt(), (8 * d).toInt())
+            background = GradientDrawable().apply { setColor(0xCC141830.toInt()); cornerRadius = 14 * d }
+        }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        var dx = 0f; var dy = 0f
+        fl.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { dx = e.rawX; dy = e.rawY }
+                MotionEvent.ACTION_UP -> {
+                    hidePickCapture()
+                    val x = dx.toInt(); val y = dy.toInt()
+                    Thread { handlePick(x, y) }.start()
+                }
+            }
+            true
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        wm.addView(fl, lp)
+        pickCapture = fl
+    }
+
+    private fun handlePick(x: Int, y: Int) {
+        Thread.sleep(250)
+        val hits = allNodes().filter { rectOf(it).contains(x, y) }
+        val best = hits.minByOrNull { val r = rectOf(it); r.width().toLong() * r.height() }
+        if (best == null) { flash("ওখানে কোনো এলিমেন্ট পাইনি। আবার ＋ চেপে চেষ্টা করুন"); return }
+        var target: AccessibilityNodeInfo? = best
+        var depth = 0
+        while (target != null && !(target.isClickable || target.isEditable || target.isCheckable) && depth < 6) { target = target.parent; depth++ }
+        val t = target ?: best
+        var label = fullLabel(t).take(80)
+        if (label.isBlank()) label = fullLabel(best).take(80)
+        if (label.isBlank()) for (i in 0 until minOf(t.childCount, 6)) {
+            label = t.getChild(i)?.let { fullLabel(it).take(80) } ?: ""
+            if (label.isNotBlank()) break
+        }
+        val id = t.viewIdResourceName ?: best.viewIdResourceName ?: ""
+        val pkg = (t.packageName ?: "").toString()
+        if (isBlocked(pkg)) { flash("নিরাপত্তার জন্য এই অ্যাপ সেভ করা যায় না"); return }
+        if (pkg == launcherPkg() && label.isNotBlank()) {
+            val apps = installedApps()
+            val app = apps.firstOrNull { Engine.norm(it.label) == Engine.norm(label) } ?: Engine.resolveApp(label, apps, fuzzy = false)
+            if (app != null) {
+                addRec(Macros.Step("app", a = app.packageName, b = app.label))
+                flash("সেভ: অ্যাপ খোলো — ${app.label}")
+                launch(app.packageName)
+                return
+            }
+        }
+        val r = rectOf(t)
+        addRec(Macros.Step("tap", a = label, b = "$pkg|$id", x = r.centerX(), y = r.centerY()))
+        flash("সেভ: ${label.ifBlank { "(নামহীন এলিমেন্ট)" }}")
+        if (t.isEditable) {
+            t.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (!t.performAction(AccessibilityNodeInfo.ACTION_CLICK)) tap(t)
+        } else tap(t)
     }
 
     private fun showRawOverlay() {

@@ -13,6 +13,7 @@ object Macros {
         "app" -> "📱 অ্যাপ খোলো: ${s.b.ifBlank { s.a }}"
         "chat" -> "💬 ${if (s.a == "messenger") "Messenger" else "WhatsApp"} চ্যাট খোলো: ${s.b}"
         "click" -> "👆 ক্লিক: ${s.a.ifBlank { "(${s.x}, ${s.y})" }}"
+        "tap" -> "👆 এলিমেন্ট ট্যাপ: ${s.a.ifBlank { "(নামহীন)" }}"
         "scroll" -> if (s.a == "up") "⬆ স্ক্রল ওপরে" else "⬇ স্ক্রল নিচে"
         "wait" -> "⏳ ${s.n} সেকেন্ড অপেক্ষা"
         "type" -> "⌨ লেখো: ${s.a}"

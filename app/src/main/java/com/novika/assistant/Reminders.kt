@@ -98,26 +98,96 @@ object Reminders {
     }
 }
 
+/** নিজস্ব TTS দিয়ে অ্যালার্ম-ভলিউমে পড়ে শোনায়; বাংলা ভয়েস না থাকলে ডিফল্ট ভাষায় চেষ্টা করে */
+object Speaker {
+    class Handle {
+        @Volatile var tts: TextToSpeech? = null
+        @Volatile var cancelled = false
+        fun stop() {
+            cancelled = true
+            runCatching { tts?.stop(); tts?.shutdown() }
+        }
+    }
+
+    fun banglaOk(e: TextToSpeech): Boolean {
+        for (loc in listOf(Locale("bn", "BD"), Locale("bn", "IN"), Locale("bn"))) {
+            if (e.setLanguage(loc) >= TextToSpeech.LANG_AVAILABLE) return true
+        }
+        return false
+    }
+
+    fun speak(ctx: Context, text: String, repeat: Int = 3, done: (() -> Unit)? = null): Handle {
+        val h = Handle()
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        var t: TextToSpeech? = null
+        t = TextToSpeech(ctx.applicationContext) { st ->
+            val e = t
+            if (st != TextToSpeech.SUCCESS || e == null || h.cancelled) {
+                runCatching { e?.shutdown() }
+                done?.invoke()
+                return@TextToSpeech
+            }
+            h.tts = e
+            if (!banglaOk(e)) e.setLanguage(Locale.getDefault())
+            runCatching {
+                e.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build()
+                )
+            }
+            e.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onError(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    if (utteranceId == "r${repeat - 1}") {
+                        runCatching { e.shutdown() }
+                        done?.invoke()
+                    }
+                }
+            })
+            for (i in 0 until repeat) {
+                e.speak(if (i == 0) "রিমাইন্ডার। $text" else text, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, "r$i")
+            }
+        }
+        main.postDelayed({ runCatching { t?.shutdown() } }, 90_000)
+        return h
+    }
+}
+
 class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getLongExtra("id", 0L)
         val text = intent.getStringExtra("text") ?: return
         Reminders.afterFire(ctx, id)
+        notify(ctx, id, text)
         val svc = NovikaService.instance
         if (svc != null) {
-            svc.remind(text)
+            svc.remind(text)   // সার্ভিস চালু: বক্স + শব্দ + ভয়েস (সার্ভিসই পড়ে)
             return
         }
-        // সার্ভিস চালু না থাকলে নিজেই পড়ে শোনায়
         val pending = goAsync()
-        var tts: TextToSpeech? = null
-        tts = TextToSpeech(ctx.applicationContext) { st ->
-            if (st == TextToSpeech.SUCCESS) {
-                tts?.language = Locale("bn", "BD")
-                tts?.speak("রিমাইন্ডার। $text", TextToSpeech.QUEUE_FLUSH, null, "rem")
-                tts?.speak(text, TextToSpeech.QUEUE_ADD, null, "rem2")
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ tts?.shutdown(); pending.finish() }, 8000)
-            } else pending.finish()
+        Speaker.speak(ctx, text, 2) { runCatching { pending.finish() } }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { pending.finish() } }, 9000)
+    }
+
+    private fun notify(ctx: Context, id: Long, text: String) {
+        runCatching {
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+            nm.createNotificationChannel(
+                android.app.NotificationChannel("reminders", "Reminders", android.app.NotificationManager.IMPORTANCE_HIGH)
+                    .apply { enableVibration(true) }
+            )
+            val pi = PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val n = android.app.Notification.Builder(ctx, "reminders")
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle("⏰ Novika Reminder")
+                .setContentText(text)
+                .setStyle(android.app.Notification.BigTextStyle().bigText(text))
+                .setContentIntent(pi)
+                .setAutoCancel(true)
+                .build()
+            nm.notify((id % 100000).toInt(), n)
         }
     }
 }

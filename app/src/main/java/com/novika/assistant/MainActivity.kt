@@ -60,6 +60,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var qaQ: EditText
     private lateinit var qaA: EditText
     private var qaEditing = -1
+    private var banglaVoiceOk = true
     private var draft = Macros.Macro(0L, "", "", emptyList())
     private lateinit var meName: EditText
     private lateinit var meTrig: EditText
@@ -253,6 +254,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         section("Q&A ডাটাবেজ", "• ☰ মেনু → Q&A Database-এ প্রশ্ন ও উত্তর যোগ করুন। পরে একই প্রশ্ন (বা ≥৫০% শব্দ মিললে) জিজ্ঞেস করলে নোভিকা ভয়েসে উত্তর দেয়। যত খুশি রাখা যায়।")
         section("ক্লিক: বাংলা ↔ English", "• স্ক্রিনের লেখা English হলেও বাংলায় বলুন। আগে বাংলা/ধ্বনি মিলিয়ে দেখে; না মিললে কথাটি ইংরেজিতে অনুবাদ করে (ইন্টারনেট লাগে, শুধু ওই ছোট বাক্যটি Google Translate-এ যায়) আবার মেলায়; তারপরও না মিললে AI-কে দেয়।")
         section("Actions (নিজের বানানো কমান্ড)", "• ☰ মেনু → Actions → ＋ নতুন Action। নাম ও ট্রিগার বাক্য লিখুন, তারপর ধাপ যোগ করুন: অ্যাপ খোলো · চ্যাট/কন্টাক্ট খোলো (লিস্ট থেকেও বাছা যায়) · বাটনে ক্লিক (Voice call, Video call, Send…) · স্ক্রল · অপেক্ষা · টাইপ · ভয়েসে বলো · সার্চ।\n• অথবা “● স্ক্রিন থেকে রেকর্ড” চেপে নিজে একবার কাজটা করুন — অ্যাপ খোলা, ক্লিক, স্ক্রল, টাইপ নোভিকা নিজে শিখে নেয়। ওপরের 💾 Save চাপলে ধাপগুলো ফিরে আসে, সম্পাদনা করে সেভ করুন।\n• উদাহরণ: ট্রিগার “আমার মাকে হোয়াটসঅ্যাপে অডিও কল দাও” → ধাপ ১ চ্যাট খোলো (WhatsApp, মা) → ধাপ ২ ক্লিক “Voice call”।\n• পরে ট্রিগারের ≥৫০% শব্দ বললেই চলবে। ⏹ চাপলে মাঝপথে থামে।")
+        section("＋ বাটন দিয়ে ধাপ বানানো (প্রস্তাবিত)", "• Actions → নতুন Action → “＋ বাটন দিয়ে ধাপ বানান”। নোভিকা সঙ্গে সঙ্গে হোমে নিয়ে যায় (চালানোর সময়ও প্রথমে হোমে আসবে)।\n• আপনি স্বাভাবিকভাবে স্ক্রল/স্লাইড করে অ্যাপ খুঁজুন। যে ধাপ সেভ করতে চান তার আগে ওপরের ＋ যোগ চাপুন → “এলিমেন্ট ট্যাপ” → এবার যে আইকন/বাটনে ট্যাপ করবেন সেটাই সেভ হবে ও চলবে। সব ট্যাপ সেভ হয় না — শুধু যেগুলো আপনি ＋ দিয়ে বলবেন।\n• হোমের অ্যাপ আইকন সেভ হলে ধাপ হয় “অ্যাপ খোলো”। অন্য এলিমেন্ট নাম ও আইডি দিয়ে সেভ হয় (পিক্সেল নয়), তাই WhatsApp-এর সার্চ আইকন সহজেই খুঁজে পায়।\n• ＋ মেনুতে আরও আছে: স্ক্রল নিচে/ওপরে, ফিল্ডে লেখা সেভ (আগে ফিল্ডে লিখে নিন), এন্টার, অপেক্ষা, পেছনে, হোম।\n• নিরাপত্তা: চালানোর সময় অ্যাপ/বাটন না পেলে ভুল জায়গায় ট্যাপ না করে Action থেমে গিয়ে কোন ধাপে আটকেছে জানায়।")
         section("হুবহু টাচ রেকর্ড", "• Actions → ✋ হুবহু টাচ রেকর্ড: স্ক্রিনে হালকা সাদা পর্দা আসে। আপনি যেখানে ট্যাপ/লং-প্রেস/সোয়াইপ করবেন, প্রতিটির সঠিক জায়গা (পিক্সেল), পথ, সময় ও আগের ছোঁয়ার সঙ্গে বিরতি সংরক্ষণ হয়। আঙুল ছাড়লেই ছোঁয়াটি অ্যাপে চালিয়ে দেওয়া হয় (তাই টানার সময় স্ক্রিন নড়বে না, ছাড়লে নড়বে)।\n• ⬅ / 🏠 বাটন দিয়ে পেছনে/হোম রেকর্ড করুন (সিস্টেম জেসচার ধরা যায় না)। 💾 Save চাপলে ধাপ আসে।\n• চালানোর সময় ঠিক ওই জায়গায় ওই পথে ওই সময়ে ছোঁয়া পড়ে। অ্যাপের লেআউট/কনটেন্ট বদলালে ছোঁয়া অন্য জায়গায় পড়তে পারে। চলার সময় নোভিকার বক্স/মাইক ছোঁয়া আটকায় না, কিন্তু মাঝপথে থামানোও যায় না।")
         section("Reminders", "• ☰ মেনু → Reminders: লেখা + তারিখ/সময় বাছুন (চাইলে প্রতিদিন)। সময় হলে শব্দ করে ৩ বার ভয়েসে পড়ে শোনায়। ফোন রিস্টার্ট হলেও থাকে।")
         section("ভাসমান মাইক", "• Setup-এ স্লাইডার দিয়ে মাইক আইকনের স্বচ্ছতা ও সাইজ বদলান। টেনে সরানো যায়।")
@@ -285,9 +287,10 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         buildDrawer()
         showPage("home")
         refreshQa()
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2)
-        }
+        val need = ArrayList<String>()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.RECORD_AUDIO)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.POST_NOTIFICATIONS")
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 2)
 
     }
 
@@ -461,6 +464,14 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         meSteps = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         c.addView(meSteps)
         c.addView(chip("＋ ধাপ যোগ করুন") { syncDraft(); showStepMenu() })
+        c.addView(chip("＋ বাটন দিয়ে ধাপ বানান (প্রস্তাবিত, সবচেয়ে নির্ভরযোগ্য)", GOOD) {
+            syncDraft()
+            val svc = NovikaService.instance
+            if (svc == null) { Toast.makeText(this, "আগে অ্যাক্সেসিবিলিটি চালু করুন", Toast.LENGTH_SHORT).show(); return@chip }
+            prefs.edit().putString("macro_draft", Macros.toJson(draft).toString()).apply()
+            svc.startPick()
+            Toast.makeText(this, "হোমে যাচ্ছি। ওপরের ＋ যোগ বাটন দিয়ে ধাপ সেভ করুন, শেষে 💾 Save", Toast.LENGTH_LONG).show()
+        })
         c.addView(chip("● স্ক্রিন থেকে রেকর্ড করুন", BAD) {
             syncDraft()
             val svc = NovikaService.instance
@@ -626,6 +637,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setTextColor(TEXT)
             setPadding(0, dp(10), 0, 0)
             setOnCheckedChangeListener { _, on -> remDaily = on }
+        })
+        c.addView(chip("🔔 ১০ সেকেন্ড পরে টেস্ট রিমাইন্ডার", 0xFF2A3354.toInt()) {
+            Reminders.add(this, "এটা নোভিকার টেস্ট রিমাইন্ডার", System.currentTimeMillis() + 10_000, false)
+            refreshReminders()
+            Toast.makeText(this, "১০ সেকেন্ডে শব্দ ও ভয়েস আসবে (নোটিফিকেশন অনুমতি দিন)", Toast.LENGTH_LONG).show()
+        })
+        c.addView(chip("🔊 ভয়েস সেটিংস (বাংলা ভয়েস ইনস্টল)", 0xFF2A3354.toInt()) {
+            try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (e: Exception) {
+                try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) {}
+            }
         })
         c.addView(chip("＋ রিমাইন্ডার সেভ", GOOD) {
             val t = remText.text.toString().trim()
@@ -842,7 +863,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) return
-        ttsReady = tts.setLanguage(Locale("bn", "BD")) >= TextToSpeech.LANG_AVAILABLE
+        banglaVoiceOk = Speaker.banglaOk(tts)
+        if (!banglaVoiceOk) tts.setLanguage(Locale.getDefault())
+        ttsReady = true
     }
 
     private fun listen() {
