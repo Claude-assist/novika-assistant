@@ -93,6 +93,14 @@ class WaveView(ctx: Context) : View(ctx) {
  * ফলাফল সার্ভিসকে দেয়। SpeechRecognizer না চললে Google-এর ডায়ালগে ফিরে যায়।
  */
 class VoiceActivity : Activity() {
+    companion object {
+        @Volatile private var current: VoiceActivity? = null
+        /** মাইক-বাটনে আবার চাপলে শোনা বন্ধ */
+        fun cancelCurrent() {
+            val a = current ?: return
+            a.runOnUiThread { runCatching { a.rec?.cancel() }; a.deliver(emptyList(), null) }
+        }
+    }
     private var delivered = false
     private var rec: SpeechRecognizer? = null
     private lateinit var wave: WaveView
@@ -120,6 +128,7 @@ class VoiceActivity : Activity() {
         frame.setOnClickListener { rec?.cancel(); deliver(emptyList(), null) }
         setContentView(frame)
 
+        current = this
         val permOk = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (permOk && SpeechRecognizer.isRecognitionAvailable(this)) startRec() else dialogFallback()
     }

@@ -41,6 +41,8 @@ object Engine {
         data class Brightness(val deltaPct: Int, val absPct: Int?) : Cmd()
         data class Ringer(val mode: String) : Cmd()
         data class Info(val text: String) : Cmd()
+        /** অতিরিক্ত কমান্ড (Extras.parse): kind + a (লেখা) + n (সংখ্যা) */
+        data class Ex(val kind: String, val a: String = "", val n: Double = 0.0) : Cmd()
     }
 
     // ------------------------------------------------------------------ নরমালাইজ
@@ -790,6 +792,7 @@ object Engine {
         }
 
         message(t, said, installed)?.let { return it }
+        Extras.parse(t, said)?.let { return it }
         number(t)?.let { return it }
         Commands.quickTile(said)?.let { return Cmd.Tile(it.first, it.second) }
         calc(said)?.let { return Cmd.Info(it) }
@@ -844,7 +847,7 @@ object Engine {
         // লেখা: "টাইপ করো …" / "type …"
         if (t.size >= 2 && t[0] in setOf("type", "টাইপ", "লেখো", "লিখো", "write", "লেখ")) {
             val text = textAfter(said, t, 1)
-            if (text != null) return Cmd.Type(text)
+            if (text != null) return Cmd.Type(Extras.punctuate(text))
         }
         return null
     }
@@ -881,5 +884,6 @@ object Engine {
         is Cmd.TimerCtl -> "টাইমার: ${c.action}"
         Cmd.ReadScreen -> "স্ক্রিন পড়া"
         Cmd.TakePhoto -> "ছবি তোলা"
+        is Cmd.Ex -> "কাজ: ${c.kind}" + (if (c.a.isNotBlank()) " (${c.a.take(40)})" else "")
     }
 }

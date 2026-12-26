@@ -59,6 +59,7 @@ class Agent(
                     else svc.status("ভাবছি… (${p.name})")
                     val d = callOnce(p, userText, steps)
                     lastProvider = p.id
+                    Providers.clearLimited(svc, p.id)
                     return d
                 } catch (e: Cancelled) {
                     throw e
@@ -67,6 +68,8 @@ class Agent(
                         e.code == 429 -> {
                             limitedUntil[p.id] = now + 60_000; anyLimited = true; waitMs = minOf(waitMs, 60_000L)
                             reasons[p.name] = "ফ্রি লিমিট শেষ"
+                            Providers.markLimited(svc, p.id)
+                            Diag.log("AI", "${p.name}: ফ্রি লিমিট শেষ (429)")
                         }
                         e.code == 401 || e.code == 403 -> { dead.add(p.id); reasons[p.name] = "key ঠিক নয় বা অনুমতি নেই" }
                         e.code in 400..499 -> { dead.add(p.id); reasons[p.name] = "অনুরোধ গ্রহণ করেনি (${e.code}); মডেলের নাম দেখুন" }
@@ -84,6 +87,9 @@ class Agent(
             svc.status("সব প্রোভাইডার ব্যস্ত, একটু অপেক্ষা করছি…")
             var left = waitMs.coerceIn(3_000L, 15_000L)
             while (left > 0) { check(); Thread.sleep(500); left -= 500 }
+        }
+        if (reasons.isNotEmpty() && reasons.values.all { it.contains("লিমিট") }) {
+            throw IllegalStateException("AI-এর ফ্রি লিমিট শেষ (" + reasons.keys.joinToString(", ") + ")। AI ছাড়া কমান্ডগুলো চলছে; লিমিট রিসেট হলে বা নতুন key দিলে AI-ও চলবে।")
         }
         throw IllegalStateException("সব প্রোভাইডার ব্যর্থ — " + reasons.entries.joinToString("; ") { "${it.key}: ${it.value}" })
     }

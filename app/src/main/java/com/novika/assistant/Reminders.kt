@@ -44,7 +44,9 @@ object Reminders {
     fun schedule(ctx: Context, r: R) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val show = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        runCatching { am.setAlarmClock(AlarmManager.AlarmClockInfo(r.at, show), firePi(ctx, r)) }
+        val ok = runCatching { am.setAlarmClock(AlarmManager.AlarmClockInfo(r.at, show), firePi(ctx, r)) }.isSuccess
+        Diag.init(ctx)
+        Diag.log("reminder", "সেট: \"${r.text}\" " + java.text.SimpleDateFormat("dd/MM HH:mm:ss", Locale.US).format(java.util.Date(r.at)) + if (ok) " ✓" else " ✗ অ্যালার্ম সেট হয়নি")
     }
 
     fun cancel(ctx: Context, r: R) {
@@ -159,35 +161,49 @@ class ReminderReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         val id = intent.getLongExtra("id", 0L)
         val text = intent.getStringExtra("text") ?: return
-        Reminders.afterFire(ctx, id)
-        notify(ctx, id, text)
-        val svc = NovikaService.instance
-        if (svc != null) {
-            svc.remind(text)   // সার্ভিস চালু: বক্স + শব্দ + ভয়েস (সার্ভিসই পড়ে)
-            return
-        }
+        Diag.init(ctx)
+        Diag.log("reminder", "অ্যালার্ম এলো: $text")
         val pending = goAsync()
-        Speaker.speak(ctx, text, 2) { runCatching { pending.finish() } }
+        fire(ctx, id, text) { runCatching { pending.finish() } }
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ runCatching { pending.finish() } }, 9000)
     }
 
-    private fun notify(ctx: Context, id: Long, text: String) {
-        runCatching {
-            val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
-            nm.createNotificationChannel(
-                android.app.NotificationChannel("reminders", "Reminders", android.app.NotificationManager.IMPORTANCE_HIGH)
-                    .apply { enableVibration(true) }
-            )
-            val pi = PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-            val n = android.app.Notification.Builder(ctx, "reminders")
-                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("⏰ Novika Reminder")
-                .setContentText(text)
-                .setStyle(android.app.Notification.BigTextStyle().bigText(text))
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build()
-            nm.notify((id % 100000).toInt(), n)
+    companion object {
+        /** অ্যালার্ম আর সার্ভিসের ব্যাকআপ-চেক দুটোই এটা ডাকে; একবারই বাজে */
+        fun fire(ctx: Context, id: Long, text: String, done: (() -> Unit)? = null) {
+            val r = Reminders.load(ctx).firstOrNull { it.id == id }
+            if (r == null || r.at > System.currentTimeMillis() + 60_000) {
+                Diag.log("reminder", "আগেই বেজেছে, বাদ দিলাম")
+                done?.invoke(); return
+            }
+            Reminders.afterFire(ctx, id)
+            notify(ctx, id, text)
+            val svc = NovikaService.instance
+            if (svc != null) {
+                svc.remind(text)   // সার্ভিস চালু: বক্স + শব্দ + ভয়েস
+                done?.invoke(); return
+            }
+            Speaker.speak(ctx, text, 2) { done?.invoke() }
+        }
+
+        private fun notify(ctx: Context, id: Long, text: String) {
+            runCatching {
+                val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel("reminders", "Reminders", android.app.NotificationManager.IMPORTANCE_HIGH)
+                        .apply { enableVibration(true) }
+                )
+                val pi = PendingIntent.getActivity(ctx, 1, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                val n = android.app.Notification.Builder(ctx, "reminders")
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle("⏰ Novika Reminder")
+                    .setContentText(text)
+                    .setStyle(android.app.Notification.BigTextStyle().bigText(text))
+                    .setContentIntent(pi)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify((id % 100000).toInt(), n)
+            }
         }
     }
 }

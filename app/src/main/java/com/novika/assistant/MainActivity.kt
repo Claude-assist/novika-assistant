@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.speech.RecognizerIntent
@@ -75,6 +76,8 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private lateinit var answer: TextView
     private lateinit var typed: EditText
     private lateinit var statusChips: LinearLayout
+    private lateinit var updateBanner: TextView
+    private var insetTop = 0
     private lateinit var providerList: LinearLayout
     private lateinit var langRow: LinearLayout
 
@@ -141,21 +144,49 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(28), dp(18), dp(36))
+            setPadding(dp(18), dp(4), dp(18), dp(36))
         }
         scroll = ScrollView(this).apply { setBackgroundColor(BG); isFillViewport = true; addView(root) }
-        frame = FrameLayout(this)
-        frame.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        setContentView(frame)
-
-        // হেডার
-        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(this).apply {
+        frame = FrameLayout(this).apply { setBackgroundColor(BG) }
+        // স্ক্রল না হওয়া হেডার (☰ + নাম) — স্ট্যাটাস বারের নিচে বসে
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(BG) }
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(BG)
+            setPadding(dp(18), dp(6), dp(18), dp(6))
+        }
+        topBar.addView(TextView(this).apply {
             text = "☰"; textSize = 28f; setTextColor(TEXT); setPadding(0, 0, dp(16), 0)
             setOnClickListener { drawer(true) }
         })
-        head.addView(label("Novika", 34f, bold = true))
-        root.addView(head)
+        topBar.addView(label("Novika", 30f, bold = true))
+        topBar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        topBar.addView(label("build ${Updater.current(this)}", 11f, MUTED))
+        column.addView(topBar, LinearLayout.LayoutParams(-1, -2))
+        column.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        frame.addView(column, FrameLayout.LayoutParams(-1, -1))
+        setContentView(frame)
+        frame.setOnApplyWindowInsetsListener { _, ins ->
+            val top: Int
+            val bottom: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                val i = ins.getInsets(android.view.WindowInsets.Type.systemBars()); top = i.top; bottom = i.bottom
+            } else {
+                @Suppress("DEPRECATION") run { top = ins.systemWindowInsetTop; bottom = ins.systemWindowInsetBottom }
+            }
+            insetTop = top
+            column.setPadding(0, top, 0, bottom)
+            if (::drawerView.isInitialized) drawerView.setPadding(dp(20), top + dp(24), dp(20), dp(20))
+            ins
+        }
+        updateBanner = TextView(this).apply {
+            textSize = 14f; setTextColor(Color.WHITE); visibility = View.GONE
+            background = bg(0xFF2E7D5B.toInt(), 14)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        root.addView(updateBanner)
         root.addView(label("Your Bangla voice AI assistant — আপনার বাংলা ভয়েস AI সহকারী", 14f, MUTED))
         statusChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(statusChips)
@@ -208,7 +239,48 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         permRow.addView(chip("🔆 ব্রাইটনেস কন্ট্রোল", 0xFF2A3354.toInt()) {
             startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:$packageName")))
         })
+        permRow.addView(chip("📵 কল ধরা/কাটা (ভয়েসে)", 0xFF2A3354.toInt()) {
+            requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), 5)
+        })
+        permRow.addView(chip("📍 লোকেশন (জরুরি SOS-এর জন্য)", 0xFF2A3354.toInt()) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 6)
+        })
+        permRow.addView(chip("🔋 ব্যাটারি সীমাবদ্ধতা বন্ধ (রিমাইন্ডার ঠিক সময়ে বাজতে)", 0xFF2A3354.toInt()) {
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")))
+            } catch (e: Exception) {
+                try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (e2: Exception) {}
+            }
+        })
+        permRow.addView(chip("🔔 নোটিফিকেশন পড়ার অনুমতি (Notification access)", 0xFF2A3354.toInt()) {
+            runCatching { startActivity(NotifService.settingsIntent()) }
+        })
         setup.addView(permRow)
+        setup.addView(label("Tecno/HiOS ফোনে রিমাইন্ডার ঠিকমতো বাজাতে: Settings → Apps → Novika → Battery → “No restrictions” এবং Autostart চালু রাখুন।", 12f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+        setup.addView(Switch(this).apply {
+            text = "নতুন মেসেজ/কল এলে পড়ে শোনাও"
+            setTextColor(TEXT)
+            isChecked = prefs.getBoolean("notifRead", false)
+            setOnCheckedChangeListener { _, on ->
+                prefs.edit().putBoolean("notifRead", on).apply()
+                if (on && !NotifService.enabled(this@MainActivity)) {
+                    Toast.makeText(this@MainActivity, "Notification access-এ Novika চালু করুন", Toast.LENGTH_LONG).show()
+                    runCatching { startActivity(NotifService.settingsIntent()) }
+                }
+            }
+            setPadding(0, dp(14), 0, 0)
+        })
+        setup.addView(label("জরুরি (SOS) নম্বর — কমা দিয়ে একাধিক। “জরুরি” বা “SOS” বললে হ্যাঁ/না জিজ্ঞেস করে অবস্থানসহ এসএমএস যাবে।", 12f, MUTED).apply { setPadding(0, dp(12), 0, 0) })
+        val sosField = field("যেমন: 01711xxxxxx, 01811xxxxxx", value = prefs.getString("sos_numbers", "") ?: "")
+        sosField.inputType = InputType.TYPE_CLASS_PHONE
+        sosField.addTextChangedListener(onText { prefs.edit().putString("sos_numbers", sosField.text.toString()).apply() })
+        setup.addView(sosField)
+        val bk = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bk.addView(chip("💾 ব্যাকআপ", 0xFF2A3354.toInt()) { backup() })
+        bk.addView(chip("♻ রিস্টোর", 0xFF2A3354.toInt()) { restore() })
+        bk.addView(chip("🔄 আপডেট চেক", 0xFF2A3354.toInt()) { checkUpdate(true) })
+        setup.addView(label("ব্যাকআপে Actions, Q&A, রিমাইন্ডার, ডাকনাম, নোট, সেটিংস থাকে (AI key থাকে না)।", 12f, MUTED).apply { setPadding(0, dp(12), 0, 0) })
+        setup.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bk) })
         val sw = Switch(this).apply {
             text = "ভাসমান মাইক বাটন (যেকোনো অ্যাপের ওপরে)"
             setTextColor(TEXT)
@@ -311,6 +383,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         refreshChips()
         refreshProviders()
         refreshLang()
+        checkUpdate(false)
     }
 
     private fun refreshLang() {
@@ -335,7 +408,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         drawerView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(CARD)
-            setPadding(dp(20), dp(40), dp(20), dp(20))
+            setPadding(dp(20), insetTop + dp(24), dp(20), dp(20))
         }
         drawerView.addView(label("Novika", 26f, bold = true))
         drawerView.addView(label("মেনু", 13f, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
@@ -367,6 +440,83 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onBackPressed() {
         if (drawerOpen) drawer(false) else super.onBackPressed()
+    }
+
+    // ---------------- আপডেট চেক, ব্যাকআপ ----------------
+
+    private fun checkUpdate(manual: Boolean) {
+        if (!manual && System.currentTimeMillis() - prefs.getLong("upd_ts", 0L) < 6 * 3600_000L) return
+        Thread {
+            val r = Updater.latest()
+            val cur = Updater.current(this)
+            runOnUiThread {
+                if (!manual || r != null) prefs.edit().putLong("upd_ts", System.currentTimeMillis()).apply()
+                when {
+                    r == null -> if (manual) Toast.makeText(this, "আপডেট দেখা গেল না (ইন্টারনেট দেখুন)", Toast.LENGTH_SHORT).show()
+                    r.build > cur -> {
+                        updateBanner.text = "🔔 নতুন ভার্সন build-${r.build} এসেছে (আপনারটা build-$cur) — ডাউনলোড করতে চাপুন"
+                        updateBanner.visibility = View.VISIBLE
+                        updateBanner.setOnClickListener {
+                            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url))) } catch (e: Exception) {}
+                        }
+                    }
+                    else -> { updateBanner.visibility = View.GONE; if (manual) Toast.makeText(this, "আপনার ভার্সনই সর্বশেষ (build-$cur)", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }.start()
+    }
+
+    private val BACKUP_REQ = 21
+    private val RESTORE_REQ = 22
+    private val SKIP_KEYS = Regex("^(providers|key|use_.*|lim_.*|upd_ts|pending_page|macro_draft|macro_recorded)$")
+
+    private fun backup() {
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+            .putExtra(Intent.EXTRA_TITLE, "novika-backup.json")
+        try { startActivityForResult(i, BACKUP_REQ) } catch (e: Exception) { Toast.makeText(this, "ফাইল বাছাই খোলা গেল না", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun restore() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        try { startActivityForResult(i, RESTORE_REQ) } catch (e: Exception) { Toast.makeText(this, "ফাইল বাছাই খোলা গেল না", Toast.LENGTH_SHORT).show() }
+    }
+
+    private fun writeBackup(uri: android.net.Uri) {
+        val data = org.json.JSONObject()
+        for ((k, v) in prefs.all) {
+            if (SKIP_KEYS.matches(k) || v == null) continue
+            val t = when (v) { is String -> "s"; is Boolean -> "b"; is Int -> "i"; is Long -> "l"; is Float -> "f"; else -> continue }
+            data.put(k, org.json.JSONObject().put("t", t).put("v", v))
+        }
+        val out = org.json.JSONObject().put("app", "novika").put("v", 1).put("data", data)
+        contentResolver.openOutputStream(uri)?.use { it.write(out.toString(2).toByteArray()) }
+        Toast.makeText(this, "ব্যাকআপ সেভ হলো (${data.length()}টি আইটেম)", Toast.LENGTH_LONG).show()
+    }
+
+    private fun readBackup(uri: android.net.Uri) {
+        val txt = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return
+        val o = org.json.JSONObject(txt)
+        if (o.optString("app") != "novika") { Toast.makeText(this, "এটা নোভিকার ব্যাকআপ ফাইল নয়", Toast.LENGTH_LONG).show(); return }
+        val d = o.getJSONObject("data")
+        val e = prefs.edit()
+        var n = 0
+        for (k in d.keys()) {
+            if (SKIP_KEYS.matches(k)) continue
+            val it = d.getJSONObject(k)
+            when (it.getString("t")) {
+                "s" -> e.putString(k, it.getString("v"))
+                "b" -> e.putBoolean(k, it.getBoolean("v"))
+                "i" -> e.putInt(k, it.getInt("v"))
+                "l" -> e.putLong(k, it.getLong("v"))
+                "f" -> e.putFloat(k, it.getDouble("v").toFloat())
+                else -> continue
+            }
+            n++
+        }
+        e.apply()
+        Reminders.rescheduleAll(this)
+        NovikaService.instance?.refreshBubble()
+        Toast.makeText(this, "রিস্টোর হলো (${n}টি আইটেম)। অ্যাপ আবার খুলুন।", Toast.LENGTH_LONG).show()
     }
 
     // ---------------- স্লাইডার ----------------
@@ -648,6 +798,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             refreshReminders()
             Toast.makeText(this, "১০ সেকেন্ডে শব্দ ও ভয়েস আসবে (নোটিফিকেশন অনুমতি দিন)", Toast.LENGTH_LONG).show()
         })
+        c.addView(label("ভয়েসেও বলতে পারেন: “৫ মিনিট পরে মনে করিয়ে দাও চুলা বন্ধ করতে” বা “কাল সকাল ৮টায় মনে করিয়ে দাও ওষুধ খেতে”। না বাজলে সেটআপে “ব্যাটারি সীমাবদ্ধতা বন্ধ” করুন।", 12f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
         c.addView(chip("🔊 ভয়েস সেটিংস (বাংলা ভয়েস ইনস্টল)", 0xFF2A3354.toInt()) {
             try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (e: Exception) {
                 try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) {}
@@ -692,13 +843,23 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     // ---------------- Nicknames (ডাকনাম) ----------------
 
     private lateinit var nickList: LinearLayout
+    private lateinit var nickSearch: EditText
+
+    private fun onText(f: () -> Unit) = object : android.text.TextWatcher {
+        override fun afterTextChanged(e: android.text.Editable?) { f() }
+        override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+        override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+    }
 
     private fun nickCard(): LinearLayout {
         val c = card()
         c.addView(label("🏷 Nicknames (ডাকনাম)", 18f, bold = true))
-        c.addView(label("কন্টাক্ট থেকে একজনকে বেছে তাকে ছোট একটা নাম দিন, যেমন Cat বা ক্যাট। তারপর বলুন “Whatsapp msg Cat কে Hi বলো” বা “Whatsapp call Cat” — নোভিকা সরাসরি ওই কন্টাক্টের নম্বরে WhatsApp খুলবে, চ্যাট খুঁজতে হবে না। একই ব্যক্তিকে একাধিক ডাকনাম দেওয়া যায় (বাংলা ও English দুই বানানে দিয়ে রাখুন)।", 13f, MUTED)
+        c.addView(label("কন্টাক্ট থেকে একজনকে বেছে তাকে ছোট নাম দিন, যেমন Cat বা ক্যাট। তারপর বলুন “Whatsapp msg Cat কে Hi বলো” বা “Whatsapp call Cat” — নোভিকা সরাসরি ওই নম্বরে WhatsApp খুলবে। একই নম্বরের সব ডাকনাম একটা কার্ডেই থাকে।", 13f, MUTED)
             .apply { setPadding(0, dp(6), 0, dp(4)) })
         c.addView(chip("＋ কন্টাক্ট বেছে ডাকনাম দিন", GOOD) { pickContactForNick() })
+        nickSearch = field("🔍 খুঁজুন: ডাকনাম, নাম বা নম্বর")
+        nickSearch.addTextChangedListener(onText { refreshNicks() })
+        c.addView(nickSearch)
         nickList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         c.addView(nickList)
         return c
@@ -706,21 +867,50 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     private fun refreshNicks() {
         nickList.removeAllViews()
-        val list = Nicknames.load(this)
-        if (list.isEmpty()) nickList.addView(label("এখনো কোনো ডাকনাম নেই।", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
-        list.forEachIndexed { i, n ->
+        val q = nickSearch.text.toString().trim().lowercase()
+        val qsk = Engine.skeleton(q)
+        val all = Nicknames.groups(Nicknames.load(this))
+        val groups = all.filter { g ->
+            q.isEmpty() || g.any { n ->
+                n.nick.lowercase().contains(q) || n.name.lowercase().contains(q) || n.number.contains(q) ||
+                    (qsk.length >= 2 && (Engine.skeleton(n.nick) == qsk || Engine.skeleton(n.name) == qsk))
+            }
+        }
+        if (groups.isEmpty()) nickList.addView(label(if (all.isEmpty()) "এখনো কোনো ডাকনাম নেই।" else "কিছু পাওয়া যায়নি।", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        for (g in groups) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = bg(0xFF0F1426.toInt(), 14)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             }
-            row.addView(label("🏷 ${n.nick}", 17f, ACCENT, bold = true))
-            row.addView(label("${n.name}  ·  ${n.number}", 13f, MUTED).apply { setPadding(0, dp(2), 0, 0) })
-            val a = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            a.addView(chip("🗑", BAD) { Nicknames.remove(this, i); refreshNicks() })
-            row.addView(a)
+            row.addView(label(g.map { it.name }.distinct().joinToString(" / "), 16f, bold = true))
+            row.addView(label(g.first().number, 13f, MUTED).apply { setPadding(0, dp(2), 0, dp(4)) })
+            val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            for (n in g) chips.addView(chip("🏷 ${n.nick}  ✎", ACCENT) { editNick(n) })
+            chips.addView(chip("＋ নাম", 0xFF2A3354.toInt()) { addNickTo(g.first().name, g.first().number) })
+            row.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) })
             nickList.addView(row)
+        }
+    }
+
+    private fun editNick(n: Nicknames.N) {
+        val et = EditText(this).apply { setText(n.nick); setSelection(n.nick.length); setPadding(dp(20), dp(14), dp(20), dp(14)) }
+        AlertDialog.Builder(this).setTitle("ডাকনাম এডিট (${n.name})").setView(et)
+            .setPositiveButton("সেভ") { _, _ ->
+                val t = et.text.toString().trim()
+                if (t.isNotEmpty()) { Nicknames.rename(this, n.nick, t); refreshNicks() }
+            }
+            .setNeutralButton("🗑 মুছুন") { _, _ -> Nicknames.removeNick(this, n.nick); refreshNicks() }
+            .setNegativeButton("বাতিল", null).show()
+    }
+
+    private fun addNickTo(name: String, number: String) {
+        promptText("“$name”-এর নতুন ডাকনাম", "যেমন: Cat (একাধিক হলে কমা দিয়ে: Cat, ক্যাট)") { text ->
+            val nicks = text.split(",", "،").map { it.trim() }.filter { it.isNotEmpty() }
+            nicks.forEach { Nicknames.add(this, it, name, number) }
+            refreshNicks()
+            if (nicks.isNotEmpty()) Toast.makeText(this, "যোগ হলো: ${nicks.joinToString(", ")}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -741,30 +931,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         box.addView(search)
         box.addView(lv, LinearLayout.LayoutParams(-1, dp(380)))
         val dlg = AlertDialog.Builder(this).setTitle("কন্টাক্ট বাছুন").setView(box).setNegativeButton("বাতিল", null).create()
-        search.addTextChangedListener(object : android.text.TextWatcher {
-            override fun afterTextChanged(e: android.text.Editable?) {
-                val q = e?.toString()?.trim()?.lowercase() ?: ""
-                val qn = Engine.norm(q)
-                shown = if (q.isEmpty()) all else all.filter {
-                    it.name.lowercase().contains(q) || it.number.contains(q) ||
-                        (qn.isNotEmpty() && Engine.skeleton(it.name).let { sk -> sk.length >= 2 && sk == Engine.skeleton(q) })
-                }
-                adapter.clear()
-                adapter.addAll(shown.map { "${it.name}\n${it.number}" })
+        search.addTextChangedListener(onText {
+            val q = search.text.toString().trim().lowercase()
+            val qsk = Engine.skeleton(q)
+            shown = if (q.isEmpty()) all else all.filter { c ->
+                c.name.lowercase().contains(q) || c.number.contains(q) ||
+                    (qsk.length >= 2 && c.names.any { Engine.skeleton(it) == qsk })
             }
-            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
-            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            adapter.clear()
+            adapter.addAll(shown.map { "${it.name}\n${it.number}" })
         })
         lv.setOnItemClickListener { _, _, pos, _ ->
             val ct = shown[pos]
             dlg.dismiss()
-            promptText("“${ct.name}”-এর ডাকনাম", "যেমন: Cat (একাধিক হলে কমা দিয়ে: Cat, ক্যাট)") { text ->
-                val nicks = text.split(",", "،", "،").map { it.trim() }.filter { it.isNotEmpty() }
-                if (nicks.isEmpty()) return@promptText
-                nicks.forEach { Nicknames.add(this, it, ct.name, ct.number) }
-                refreshNicks()
-                Toast.makeText(this, "সেভ হলো: ${nicks.joinToString(", ")}", Toast.LENGTH_SHORT).show()
-            }
+            val have = Nicknames.byNumber(Nicknames.load(this), ct.number)
+            if (have.isNotEmpty()) {
+                // একই নম্বর আগে থেকেই আছে — টোস্ট দেখাই, চাইলে শুধু নতুন ডাকনাম যোগ হবে
+                Toast.makeText(this, "এই নাম্বার আগে থেকেই অ্যাড করা আছে (ডাকনাম: ${have.joinToString(", ") { it.nick }})", Toast.LENGTH_LONG).show()
+                AlertDialog.Builder(this).setTitle("নম্বর আগে থেকেই আছে")
+                    .setMessage("${ct.names.first()} — ${ct.number}\nডাকনাম: ${have.joinToString(", ") { it.nick }}\n\nএই নম্বরে আরেকটা ডাকনাম যোগ করবেন?")
+                    .setPositiveButton("হ্যাঁ, যোগ করব") { _, _ -> addNickTo(have.first().name, have.first().number) }
+                    .setNegativeButton("না", null).show()
+            } else addNickTo(ct.names.first(), ct.number)
         }
         dlg.show()
     }
@@ -861,9 +1049,13 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun refreshChips() {
         statusChips.removeAllViews()
         val acc = NovikaService.instance != null
-        val ai = Providers.active(this).isNotEmpty()
+        val act = Providers.active(this)
+        val ai = act.isNotEmpty()
+        val allLimited = ai && act.all { Providers.limitedAt(this, it.id) > 0 }
         statusChips.addView(chip(if (acc) "✅ অ্যাক্সেসিবিলিটি" else "❌ অ্যাক্সেসিবিলিটি", if (acc) GOOD else BAD) {})
-        statusChips.addView(chip(if (ai) "✅ AI প্রস্তুত" else "❌ AI নেই", if (ai) GOOD else BAD) {})
+        statusChips.addView(chip(if (!ai) "❌ AI নেই" else if (allLimited) "⚠ AI লিমিট শেষ" else "✅ AI প্রস্তুত", if (ai && !allLimited) GOOD else BAD) {
+            if (allLimited) Toast.makeText(this, "সব AI প্রোভাইডারের ফ্রি লিমিট শেষ। AI ছাড়া কমান্ড চলবে; নতুন key যোগ করতে ☰ → AI Providers", Toast.LENGTH_LONG).show()
+        })
     }
 
     // ---------------- প্রোভাইডার ব্যবস্থাপনা ----------------
@@ -882,9 +1074,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = dp(8) }
             }
-            val state = if (!p.enabled) "বন্ধ" else if (p.key.isBlank()) "key নেই" else "চালু"
+            val limAt = Providers.limitedAt(this, p.id)
+            val state = if (!p.enabled) "বন্ধ" else if (p.key.isBlank()) "key নেই" else if (limAt > 0) "⚠ লিমিট শেষ" else "চালু"
             row.addView(label("${i + 1}. ${p.name}  ·  $state", 16f, bold = true))
             row.addView(label("${p.model}  ·  আজ ${Providers.usageToday(this, p.id)}টি অনুরোধ", 12f, MUTED))
+            if (limAt > 0) row.addView(label("ফ্রি লিমিট শেষ হয়েছে (${SimpleDateFormat("hh:mm a", Locale.US).format(Date(limAt))}-এ)। পরের দিন রিসেট হবে বা অন্য প্রোভাইডার ব্যবহার হবে।", 12f, BAD))
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             actions.addView(chip(if (p.enabled) "বন্ধ করুন" else "চালু করুন", 0xFF2A3354.toInt()) {
                 save(list.also { it[i] = p.copy(enabled = !p.enabled) })
@@ -997,6 +1191,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode == RESULT_OK && data?.data != null && (requestCode == BACKUP_REQ || requestCode == RESTORE_REQ)) {
+            try { if (requestCode == BACKUP_REQ) writeBackup(data.data!!) else readBackup(data.data!!) }
+            catch (e: Exception) { Toast.makeText(this, "ফাইল পড়া/লেখা যায়নি: ${e.message}", Toast.LENGTH_LONG).show() }
+            return
+        }
         if (requestCode != SPEECH || resultCode != RESULT_OK) return
         val alts = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).orEmpty()
         if (alts.isEmpty()) return

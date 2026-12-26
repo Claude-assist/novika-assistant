@@ -115,6 +115,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         instance = this
         Diag.init(this)
         Diag.log("service", "সার্ভিস চালু")
+        startReminderPoll()
         tts = TextToSpeech(this, this)
         main.post { buildOverlay(); refreshBubble() }
     }
@@ -135,7 +136,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
 
     /** স্ক্রিন বদলালে (স্ক্রল ইত্যাদি) নম্বরগুলো নতুন করে বসায় */
     private fun refreshNumbers() {
-        if (!numberMode || voiceOpen) return
+        if (!numberMode || voiceOpen || gridMode) return
         val list = clickableNodes()
         val sig = list.joinToString("|") { val r = rectOf(it); "${r.left},${r.top}" }
         if (sig == numSig) return
@@ -186,6 +187,18 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (!ok) voiceError("মাইক খোলা গেল না। নোভিকা অ্যাপ খুলে টাইপ করে কমান্ড দিন।")
     }
 
+    @Volatile private var quietCancel = false
+    @Volatile var lastPhrase = ""
+
+    /** শোনার সময় আবার মাইক চাপলে: চুপচাপ বন্ধ (নম্বর/গ্রিড মোডও বন্ধ) */
+    fun cancelVoice() {
+        quietCancel = true
+        numberMode = false
+        VoiceActivity.cancelCurrent()
+        main.post { hideBadges(); (bubble?.background as? GradientDrawable)?.setColor(ACCENT) }
+        flash("মাইক বন্ধ করলাম")
+    }
+
     fun voiceError(message: String) {
         voiceOpen = false
         numberMode = false
@@ -198,6 +211,8 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         voiceOpen = false
         main.post { (bubble?.background as? GradientDrawable)?.setColor(ACCENT) }
         val list = alts.map { it.trim() }.filter { it.isNotEmpty() }
+        if (list.isEmpty() && quietCancel) { quietCancel = false; return }
+        quietCancel = false
         if (list.isEmpty()) {
             if (numberMode) {
                 emptyStreak++
@@ -245,7 +260,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                     if (qq != null) {
                         main.post { showBox(qq.first.a); setButtons(emptyList()) }
                         speak(qq.first.a)
-                        hideLater(12000)
+                        hideLater(5000)
                         return@Thread
                     }
                 }
@@ -258,6 +273,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 }
                 if (cmd != null) {
                     Diag.log("বুঝলাম", Engine.describe(cmd))
+                    if (!(cmd is Engine.Cmd.Ex && cmd.kind == "again") && cmd != Engine.Cmd.Stop && cmd !is Engine.Cmd.ClickNumber) lastPhrase = said
                     if (cmd != Engine.Cmd.Stop) status("বুঝেছি: ${Engine.describe(cmd)}")
                     exec(cmd)
                     return@Thread
@@ -274,6 +290,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             } finally {
                 // নম্বর মোডে মাইক নিজে থেকেই আবার চালু হয়
                 if (numberMode) main.postDelayed({ if (numberMode && !voiceOpen) startVoice() }, 900)
+                else hideLater(2500)
             }
         }.start()
     }
@@ -293,6 +310,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             is Engine.Cmd.OpenApp -> openApp(c.app)
             is Engine.Cmd.Click -> clickLabel(c.target, 60, quiet = false)
             is Engine.Cmd.ClickNumber -> clickNumber(c.n)
+            is Engine.Cmd.Ex -> ExRunner.run(this, c)
             Engine.Cmd.ShowNumbers -> showNumbers()
             Engine.Cmd.HideNumbers -> { numberMode = false; main.post { hideBadges() }; flash("নম্বর মোড বন্ধ") }
             is Engine.Cmd.Search -> {
@@ -502,6 +520,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun hideBadges() {
+        gridMode = false
         badgeView?.let {
             runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) }
         }
@@ -509,6 +528,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
     }
 
     private fun clickNumber(n: Int) {
+        if (gridMode) { gridTap(n, "tap"); return }
         val fresh = numbered.isNotEmpty() && (numberMode || System.currentTimeMillis() - numberedAt < 60_000)
         val list = if (fresh) numbered else clickableNodes()
         val node = list.getOrNull(n - 1)
@@ -710,7 +730,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         flash(if (ok) "হয়েছে" else "মিডিয়া কন্ট্রোল কাজ করল না")
     }
 
-    private fun resolveNumber(who: String): Contacts.C? {
+    fun resolveNumber(who: String): Contacts.C? {
         val digits = who.map { if (it in '০'..'৯') ('0' + (it - '০')) else it }.filter { it.isDigit() }.joinToString("")
         if (digits.length >= 7) return Contacts.C(who, digits)
         // আগে ডাকনাম (Cat → নির্দিষ্ট কন্টাক্ট), তারপর কন্টাক্টের নামে মেলানো
@@ -1264,16 +1284,16 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             showBox(message)
             setButtons(emptyList())
             speak(message)
-            hideLater(9000)
+            hideLater(4000)
         }
     }
 
-    private fun flash(message: String) {
+    fun flash(message: String) {
         Diag.log("msg", message)
         main.post {
             showBox(message)
             setButtons(emptyList())
-            hideLater(2600)
+            hideLater((1000 + message.length * 30L).coerceIn(1500L, 3500L))
         }
     }
 
@@ -1315,6 +1335,165 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         return answer.get()
     }
 
+
+
+    // ---------------- গ্রিড মোড, সোয়াইপ, জুম, এডিট, আবার-করো ----------------
+
+    @Volatile private var gridMode = false
+    private val GRID_COLS = 5
+    private val GRID_ROWS = 8
+
+    private fun gridRect(n: Int): Rect? {
+        if (n < 1 || n > GRID_COLS * GRID_ROWS) return null
+        val m = resources.displayMetrics
+        val top = (m.heightPixels * 0.04f).toInt()
+        val cw = m.widthPixels / GRID_COLS
+        val ch = (m.heightPixels - top) / GRID_ROWS
+        val r = (n - 1) / GRID_COLS
+        val c = (n - 1) % GRID_COLS
+        return Rect(c * cw, top + r * ch, (c + 1) * cw, top + (r + 1) * ch)
+    }
+
+    fun gridOn() {
+        numberMode = true
+        emptyStreak = 0
+        main.post {
+            showGridOverlay()
+            gridMode = true
+            showBox("গ্রিড মোড: ঘরের নম্বর বলুন (১–৪০)। “লং প্রেস ৫”, “ডাবল ট্যাপ ৫”। বন্ধ: “ক্লোজ গ্রিড”")
+            setButtons(listOf("✖ গ্রিড বন্ধ" to { gridOff() }))
+        }
+    }
+
+    fun gridOff() {
+        numberMode = false
+        main.post { hideBadges(); hideLater(300) }
+        Diag.log("grid", "বন্ধ")
+    }
+
+    private fun showGridOverlay() {
+        hideBadges()
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        val d = resources.displayMetrics.density
+        val c = FrameLayout(this)
+        for (n in 1..GRID_COLS * GRID_ROWS) {
+            val r = gridRect(n) ?: continue
+            val cell = TextView(this).apply {
+                text = n.toString()
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply { setColor(0x22000000); setStroke((1 * d).toInt().coerceAtLeast(1), 0x88FFFFFF.toInt()) }
+                setShadowLayer(4f, 0f, 0f, Color.BLACK)
+            }
+            c.addView(cell, FrameLayout.LayoutParams(r.width(), r.height()).apply { leftMargin = r.left; topMargin = r.top })
+        }
+        val wlp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        wm.addView(c, wlp)
+        badgeView = c
+        c.post {
+            val loc = IntArray(2)
+            c.getLocationOnScreen(loc)
+            for (k in 0 until c.childCount) {
+                c.getChildAt(k).translationX = -loc[0].toFloat()
+                c.getChildAt(k).translationY = -loc[1].toFloat()
+            }
+        }
+    }
+
+    fun gridTap(n: Int, mode: String) {
+        val r = gridRect(n)
+        if (r == null) { flash("${Commands.bn(n)} নম্বর ঘর নেই (১–৪০)"); return }
+        val x = r.centerX().toFloat()
+        val y = r.centerY().toFloat()
+        when (mode) {
+            "long" -> swipePath(x, y, x, y, 800)
+            "double" -> { swipePath(x, y, x, y, 50); Thread.sleep(140); swipePath(x, y, x, y, 50) }
+            else -> swipePath(x, y, x, y, 60)
+        }
+        Diag.log("grid", "ঘর $n ($mode) → ${x.toInt()},${y.toInt()}")
+        flash(when (mode) { "long" -> "${Commands.bn(n)} নম্বরে লং প্রেস"; "double" -> "${Commands.bn(n)} নম্বরে ডাবল ট্যাপ"; else -> "${Commands.bn(n)} নম্বরে ট্যাপ" })
+    }
+
+    fun swipeSide(left: Boolean) {
+        val m = resources.displayMetrics
+        val y = m.heightPixels * 0.5f
+        val ok = if (left) swipePath(m.widthPixels * 0.82f, y, m.widthPixels * 0.18f, y, 300)
+        else swipePath(m.widthPixels * 0.18f, y, m.widthPixels * 0.82f, y, 300)
+        flash(if (ok) (if (left) "বামে সোয়াইপ" else "ডানে সোয়াইপ") else "সোয়াইপ হলো না")
+    }
+
+    fun zoom(zin: Boolean) {
+        val m = resources.displayMetrics
+        val cx = m.widthPixels / 2f
+        val cy = m.heightPixels / 2f
+        val near = 40 * m.density
+        val far = 220 * m.density
+        fun p(from: Float, to: Float) = Path().apply { moveTo(from, cy); lineTo(to, cy) }
+        val a = if (zin) p(cx - near, cx - far) else p(cx - far, cx - near)
+        val b = if (zin) p(cx + near, cx + far) else p(cx + far, cx + near)
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(a, 0, 400))
+            .addStroke(GestureDescription.StrokeDescription(b, 0, 400)).build()
+        flash(if (dispatchGesture(g, null, null)) (if (zin) "জুম ইন" else "জুম আউট") else "জুম হলো না")
+    }
+
+    fun editCut() = editAction(AccessibilityNodeInfo.ACTION_CUT, "কাট করলাম")
+
+    fun editDelWord() {
+        val n = editTarget()
+        if (n == null) { flash("লেখার ঘর পাইনি"); return }
+        val t = n.text?.toString().orEmpty()
+        if (t.isBlank()) { flash("মোছার মতো কিছু নেই"); return }
+        val trimmed = t.trimEnd()
+        val cut = trimmed.lastIndexOf(' ')
+        val nt = if (cut < 0) "" else trimmed.substring(0, cut + 1)
+        flash(if (typeText(n, nt)) "শেষ শব্দ মুছলাম" else "মুছতে পারলাম না")
+    }
+
+    /** একটা বাক্য ইঞ্জিনে বুঝিয়ে সঙ্গে সঙ্গে চালায় (মোড/আবার-করো-র জন্য); কাজের থ্রেড থেকে ডাকুন */
+    fun runPhrase(p: String) {
+        val c = Engine.parse(p, installedApps(), numberMode)
+        if (c != null) { Diag.log("ফ্রেজ", "$p → ${Engine.describe(c)}"); exec(c) } else Diag.log("ফ্রেজ", "$p → বুঝিনি")
+    }
+
+    fun repeatLast() {
+        val p = lastPhrase
+        if (p.isBlank()) { flash("আগের কোনো কমান্ড নেই"); return }
+        flash("আবার: $p")
+        runPhrase(p)
+    }
+
+    // ---------------- রিমাইন্ডার ব্যাকআপ-চেক (অ্যালার্ম না এলেও সার্ভিস চালু থাকলে বাজবে) ----------------
+
+    private var reminderPoll: Runnable? = null
+
+    private fun startReminderPoll() {
+        if (reminderPoll != null) return
+        val r = object : Runnable {
+            override fun run() {
+                runCatching {
+                    val now = System.currentTimeMillis()
+                    for (x in Reminders.load(this@NovikaService)) {
+                        if (x.at <= now && x.at > now - 20 * 60_000L) {
+                            Diag.log("reminder", "সার্ভিস ব্যাকআপ থেকে বাজালাম: ${x.text}")
+                            ReminderReceiver.fire(this@NovikaService, x.id, x.text)
+                        }
+                    }
+                }
+                main.postDelayed(this, 15_000)
+            }
+        }
+        reminderPoll = r
+        main.postDelayed(r, 15_000)
+    }
 
     // ---------------- রিমাইন্ডার ----------------
 
@@ -1921,6 +2100,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragged) prefs().edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
+                    else if (voiceOpen) cancelVoice()   // শোনার সময় আবার চাপলে মাইক বন্ধ
                     else startVoice()
                     true
                 }
@@ -2129,7 +2309,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         cm.setTorchMode(id, on)
     }.isSuccess
 
-    private fun info(text: String) {
+    fun info(text: String) {
         flash(text)
         speak(text)
     }

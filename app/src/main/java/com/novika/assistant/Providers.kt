@@ -70,6 +70,19 @@ object Providers {
     /** আজ এই প্রোভাইডারে কতগুলো অনুরোধ পাঠানো হয়েছে (ফ্রি লিমিট বোঝার জন্য) */
     fun usageToday(c: Context, id: String): Int = prefs(c).getInt("use_${id}_${day()}", 0)
 
+    /** ফ্রি লিমিট (429) পেলে আজকের জন্য চিহ্ন রাখি — অ্যাপে দেখানো হয় */
+    fun markLimited(c: Context, id: String) { prefs(c).edit().putLong("lim_$id", System.currentTimeMillis()).apply() }
+
+    fun clearLimited(c: Context, id: String) { if (prefs(c).contains("lim_$id")) prefs(c).edit().remove("lim_$id").apply() }
+
+    /** আজ লিমিট খেয়েছে কি? হ্যাঁ হলে কখন (millis), না হলে 0 */
+    fun limitedAt(c: Context, id: String): Long {
+        val t = prefs(c).getLong("lim_$id", 0L)
+        if (t == 0L) return 0L
+        val f = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+        return if (f.format(java.util.Date(t)) == day()) t else 0L
+    }
+
     fun bump(c: Context, id: String) {
         val k = "use_${id}_${day()}"
         prefs(c).edit().putInt(k, prefs(c).getInt(k, 0) + 1).apply()

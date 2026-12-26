@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 object Nicknames {
     data class N(val nick: String, val name: String, val number: String)
-    data class Contact(val name: String, val number: String)
+    data class Contact(val name: String, val number: String, val names: List<String> = listOf(name))
 
     private const val KEY = "nicks"
 
@@ -78,6 +78,36 @@ object Nicknames {
 
     fun find(ctx: Context, who: String): N? = find(load(ctx), who)
 
+    /** +8801712345678 / 01712-345678 → 1712345678 (শেষ ১০ সংখ্যা) — একই নম্বর চেনার জন্য */
+    fun normNum(number: String): String {
+        val d = number.filter { it.isDigit() }
+        return if (d.length > 10) d.takeLast(10) else d
+    }
+
+    /** একই নম্বরের সব ডাকনাম একসাথে */
+    fun groups(list: List<N>): List<List<N>> {
+        val m = LinkedHashMap<String, MutableList<N>>()
+        for (n in list) m.getOrPut(normNum(n.number)) { ArrayList() }.add(n)
+        return m.values.toList()
+    }
+
+    fun byNumber(list: List<N>, number: String): List<N> = list.filter { normNum(it.number) == normNum(number) }
+
+    fun rename(ctx: Context, old: String, new: String) {
+        val list = load(ctx)
+        val i = list.indexOfFirst { it.nick == old }
+        if (i < 0 || new.isBlank()) return
+        val o = list[i]
+        list.removeAll { Engine.norm(it.nick) == Engine.norm(new) && it.nick != old }
+        val j = list.indexOfFirst { it.nick == old }
+        if (j >= 0) list[j] = o.copy(nick = new.trim())
+        save(ctx, list)
+    }
+
+    fun removeNick(ctx: Context, nick: String) {
+        save(ctx, load(ctx).filter { it.nick != nick })
+    }
+
     /** ফোনের সব কন্টাক্ট (নাম+নম্বর), নাম অনুযায়ী সাজানো */
     fun contacts(ctx: Context): List<Contact> {
         if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
@@ -95,6 +125,12 @@ object Nicknames {
                 }
             }
         }
-        return out.distinctBy { it.name + "|" + it.number.filter { ch -> ch.isDigit() } }
+        // একই নম্বর ভিন্ন নামে সেভ থাকলে একটাই এন্ট্রি, নামগুলো পাশাপাশি
+        val byNum = LinkedHashMap<String, MutableList<Contact>>()
+        for (c in out) byNum.getOrPut(normNum(c.number)) { ArrayList() }.add(c)
+        return byNum.values.map { g ->
+            val names = g.map { it.name }.distinct()
+            Contact(names.joinToString(" / "), g.first().number, names)
+        }
     }
 }
