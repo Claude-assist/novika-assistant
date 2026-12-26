@@ -225,7 +225,7 @@ object Extras {
         }
 
         // ---- খরচের খাতা
-        if (h.has(EXP)) {
+        if (h.has(EXP) && !h.has(ns("অ্যাপ", "এপ", "app", "কোন", "which", "করছে", "বের"))) {
             if (h.has(DEL) && h.has(LAST)) return ex("exp_del")
             if (ns0.isEmpty() || h.has(ns("কত", "মোট", "হিসাব", "total", "report", "কতটা"))) {
                 val period = when {
