@@ -60,6 +60,7 @@ object Reminders {
         l.add(r)
         save(ctx, l)
         schedule(ctx, r)
+        GeminiVoice.precache(ctx, text)
     }
 
     fun remove(ctx: Context, id: Long) {
@@ -106,8 +107,10 @@ object Speaker {
         @Volatile var tts: TextToSpeech? = null
         @Volatile var cancelled = false
         @Volatile var player: android.media.MediaPlayer? = null
+        @Volatile var inner: Handle? = null
         fun stop() {
             cancelled = true
+            runCatching { inner?.stop() }
             runCatching { tts?.stop(); tts?.shutdown() }
             runCatching { player?.stop(); player?.release() }
             player = null
@@ -125,6 +128,24 @@ object Speaker {
     fun speak(ctx: Context, text: String, repeat: Int = 3, done: (() -> Unit)? = null): Handle {
         val p = ctx.getSharedPreferences("novika", Context.MODE_PRIVATE)
         val mode = p.getString("rem_mode", "tts") ?: "tts"
+        if (mode == "gemini") {
+            val v = p.getString("rem_gemini", "Kore") ?: "Kore"
+            val full = "রিমাইন্ডার। $text"
+            val h = Handle()
+            Thread {
+                // ক্যাশ না থাকলে নেট থেকে চেষ্টা; না পারলে ফোনের ভয়েসে ফিরে যাই
+                val f = runCatching { GeminiVoice.get(ctx.applicationContext, full, v) }.getOrNull()
+                if (h.cancelled) return@Thread
+                if (f != null) {
+                    h.inner = playSound(ctx, "file", f.absolutePath, done) { speakTts(ctx, text, repeat, done) }
+                        ?: speakTts(ctx, text, repeat, done)
+                } else {
+                    Diag.log("reminder", "Gemini ভয়েস পাওয়া যায়নি — ফোনের ভয়েসে বাজালাম")
+                    h.inner = speakTts(ctx, text, repeat, done)
+                }
+            }.start()
+            return h
+        }
         if (mode == "file" || mode == "beep") {
             val f = p.getString("rem_file", "") ?: ""
             if (mode == "beep" || java.io.File(f).exists()) {

@@ -857,6 +857,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         soundInfo.text = "এখনকার শব্দ: " + when (m) {
             "file" -> "🎵 নিজের অডিও/রেকর্ড"
             "beep" -> "🔔 শুধু রিংটোন"
+            "gemini" -> "✨ Gemini ভয়েস (${prefs.getString("rem_gemini", "Kore")})"
             else -> "🗣 ভয়েস" + if (vn.isNotEmpty()) " ($vn)" else " (ডিফল্ট)"
         } + " • স্পিড ${prefs.getInt("rem_rate", 100)}% • পিচ ${prefs.getInt("rem_pitch", 100)}%"
     }
@@ -890,6 +891,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         c.addView(row)
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row2.addView(chip("🎙 ভয়েস বাছুন", 0xFF2A3354.toInt()) { pickVoice() })
+        row2.addView(chip("✨ Gemini ভয়েস (৩০টি)", 0xFF4B3FA0.toInt()) { pickGeminiVoice() })
         row2.addView(chip("🎵 অডিও ফাইল", 0xFF2A3354.toInt()) {
             val i = Intent(Intent.ACTION_GET_CONTENT).apply { type = "audio/*"; addCategory(Intent.CATEGORY_OPENABLE) }
             try { startActivityForResult(i, PICK_SOUND) } catch (e: Exception) { Toast.makeText(this, "ফাইল বাছাই খোলা গেল না", Toast.LENGTH_SHORT).show() }
@@ -904,6 +906,43 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             Speaker.speak(this, "এটা নোভিকার টেস্ট রিমাইন্ডার", 1)
         })
         soundStatus()
+    }
+
+    private fun previewGemini(voice: String) {
+        if (GeminiVoice.key(this) == null) {
+            Toast.makeText(this, "আগে AI Providers-এ Gemini key দিন", Toast.LENGTH_LONG).show(); return
+        }
+        Toast.makeText(this, "$voice — তৈরি হচ্ছে…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val f = runCatching { GeminiVoice.get(applicationContext, "রিমাইন্ডার। এটা নোভিকার টেস্ট রিমাইন্ডার", voice) }.getOrNull()
+            runOnUiThread {
+                if (f == null) { Toast.makeText(this, "ভয়েস আনা যায়নি (নেট/লিমিট) — ☰ → লগ দেখুন", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                runCatching {
+                    previewPlayer?.release()
+                    previewPlayer = android.media.MediaPlayer().apply {
+                        setDataSource(f.absolutePath); prepare(); start()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private var previewPlayer: android.media.MediaPlayer? = null
+
+    private fun pickGeminiVoice() {
+        val cur = prefs.getString("rem_gemini", "Kore") ?: "Kore"
+        var sel = GeminiVoice.VOICES.indexOfFirst { it.first == cur }.coerceAtLeast(0)
+        val names = GeminiVoice.VOICES.map { "${it.first} — ${it.second}" }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Gemini ভয়েস: চাপলে শোনাবে")
+            .setSingleChoiceItems(names, sel) { _, i -> sel = i; previewGemini(GeminiVoice.VOICES[i].first) }
+            .setPositiveButton("✔ এটা ব্যবহার করুন") { _, _ ->
+                prefs.edit().putString("rem_gemini", GeminiVoice.VOICES[sel].first).putString("rem_mode", "gemini").apply()
+                soundStatus()
+                Toast.makeText(this, "রিমাইন্ডারের ভয়েস: ${GeminiVoice.VOICES[sel].first}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("বাতিল", null)
+            .setOnDismissListener { runCatching { previewPlayer?.release() }; previewPlayer = null }
+            .show()
     }
 
     private fun pickVoice() {
