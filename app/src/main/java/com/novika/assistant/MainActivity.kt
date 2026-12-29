@@ -45,6 +45,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         const val BAD = 0xFFE5484D.toInt()
         const val TEXT = 0xFFF2F4FF.toInt()
         const val MUTED = 0xFF98A2C3.toInt()
+        const val STROKE = 0xFF2F3A63.toInt()
     }
 
     private lateinit var tts: TextToSpeech
@@ -86,8 +87,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     // ---------------- UI সহায়ক ----------------
 
-    private fun bg(color: Int, radius: Int) = GradientDrawable().apply {
+    private fun bg(color: Int, radius: Int, stroke: Int = 0) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
+        if (stroke != 0) setStroke(dp(1).coerceAtLeast(1), stroke)
     }
 
     private fun label(text: String, size: Float, color: Int = TEXT, bold: Boolean = false, center: Boolean = false) =
@@ -99,9 +101,37 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (center) gravity = Gravity.CENTER
         }
 
+    private val permViews = ArrayList<Pair<() -> Boolean, TextView>>()
+
+    private fun permItem(icon: String, title: String, ok: () -> Boolean, act: () -> Unit): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = bg(0xFF0F1426.toInt(), 14, STROKE)
+            setPadding(dp(12), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        }
+        row.addView(label(icon, 18f).apply { setPadding(0, 0, dp(10), 0) })
+        row.addView(label(title, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+        val pill = TextView(this).apply { textSize = 12f; gravity = Gravity.CENTER; setPadding(dp(12), dp(6), dp(12), dp(6)) }
+        row.addView(pill)
+        permViews.add(ok to pill)
+        row.setOnClickListener { act() }
+        return row
+    }
+
+    private fun refreshPerms() {
+        for ((ok, pill) in permViews) {
+            val on = runCatching { ok() }.getOrDefault(false)
+            pill.text = if (on) "✓ চালু" else "চালু করুন"
+            pill.setTextColor(if (on) GOOD else Color.WHITE)
+            pill.background = if (on) bg(0x223DD68C, 10, GOOD) else bg(ACCENT, 10, 0x66FFFFFF)
+        }
+    }
+
     private fun card(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        background = bg(CARD, 20)
+        background = bg(CARD, 20, STROKE)
         setPadding(dp(16), dp(16), dp(16), dp(16))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(14) }
@@ -112,7 +142,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         textSize = 14f
         setTextColor(Color.WHITE)
         gravity = Gravity.CENTER
-        background = bg(color, 12)
+        background = bg(color, 12, 0x66FFFFFF)
         setPadding(dp(14), dp(9), dp(14), dp(9))
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -125,7 +155,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         setTextColor(TEXT)
         setHintTextColor(MUTED)
         textSize = 15f
-        background = bg(0xFF0F1426.toInt(), 12)
+        background = bg(0xFF0F1426.toInt(), 12, STROKE)
         setPadding(dp(12), dp(10), dp(12), dp(10))
         inputType = InputType.TYPE_CLASS_TEXT or
             (if (secret) InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI)
@@ -187,7 +217,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
         }
         root.addView(updateBanner)
-        root.addView(label("Your Bangla voice AI assistant — আপনার বাংলা ভয়েস AI সহকারী", 14f, MUTED))
         statusChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         root.addView(statusChips)
 
@@ -205,7 +234,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         talkCard.addView(mic)
         heard = label("", 14f, MUTED, center = true).apply { setPadding(0, dp(12), 0, 0) }
-        answer = label("মাইক চেপে বলুন, যেমন: “ইউটিউবে তুমি আমার প্লে করো” বা “রাহিমকে লেখো আমি আসছি”", 16f, center = true)
+        answer = label("মাইক চেপে বলুন", 16f, center = true)
             .apply { setPadding(0, dp(6), 0, dp(4)) }
         talkCard.addView(heard)
         talkCard.addView(answer)
@@ -223,40 +252,46 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         // সেটআপ কার্ড
         val setup = card()
         setup.addView(label("সেটআপ", 18f, bold = true))
-        setup.addView(label("১) অ্যাক্সেসিবিলিটি চালু করুন (নোভিকাকে স্ক্রিন পড়া ও ট্যাপের অনুমতি)। চালু না হলে: Settings → Apps → নোভিকা → ⋮ → Allow restricted settings।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, 0) })
-        setup.addView(chip("অ্যাক্সেসিবিলিটি সেটিংস খুলুন") {
+        setup.addView(label("অনুমতি", 16f, bold = true).apply { setPadding(0, dp(10), 0, dp(2)) })
+        fun later() { for (d in longArrayOf(1200, 3500, 8000)) frame.postDelayed({ refreshPerms() }, d) }
+        fun has(vararg p: String) = p.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+        setup.addView(permItem("♿", "অ্যাক্সেসিবিলিটি (জরুরি)", { NovikaService.instance != null }) {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
-        setup.addView(label("২) ঐচ্ছিক অনুমতি — যে ফিচার চান শুধু সেটার জন্য দিন:", 13f, MUTED).apply { setPadding(0, dp(12), 0, 0) })
-        val permRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        permRow.addView(chip("👥 কন্টাক্ট (নাম বলে কল/মেসেজ)", 0xFF2A3354.toInt()) {
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3)
+        setup.addView(permItem("🎤", "মাইক", { has(Manifest.permission.RECORD_AUDIO) }) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 2); later()
         })
-        permRow.addView(chip("📞 সরাসরি কল ও 💬 এসএমএস", 0xFF2A3354.toInt()) {
-            requestPermissions(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS), 4)
+        setup.addView(permItem("👥", "কন্টাক্ট", { has(Manifest.permission.READ_CONTACTS) }) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 3); later()
         })
-        permRow.addView(chip("🔆 ব্রাইটনেস কন্ট্রোল", 0xFF2A3354.toInt()) {
+        setup.addView(permItem("📞", "কল ও এসএমএস", { has(Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS) }) {
+            requestPermissions(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS), 4); later()
+        })
+        setup.addView(permItem("📵", "কল ধরা/কাটা", { has(Manifest.permission.ANSWER_PHONE_CALLS) }) {
+            requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), 5); later()
+        })
+        setup.addView(permItem("📍", "লোকেশন (SOS)", { has(Manifest.permission.ACCESS_FINE_LOCATION) }) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 6); later()
+        })
+        setup.addView(permItem("🔆", "ব্রাইটনেস", { Settings.System.canWrite(this) }) {
             startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, android.net.Uri.parse("package:$packageName")))
         })
-        permRow.addView(chip("📵 কল ধরা/কাটা (ভয়েসে)", 0xFF2A3354.toInt()) {
-            requestPermissions(arrayOf(Manifest.permission.ANSWER_PHONE_CALLS), 5)
+        setup.addView(permItem("🔔", "নোটিফিকেশন পড়া", { NotifService.enabled(this) }) {
+            runCatching { startActivity(NotifService.settingsIntent()) }
         })
-        permRow.addView(chip("📍 লোকেশন (জরুরি SOS-এর জন্য)", 0xFF2A3354.toInt()) {
-            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 6)
+        setup.addView(permItem("🔕", "Do Not Disturb", { Quiet.policyOk(this) }) {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (e: Exception) {}
         })
-        permRow.addView(chip("🔋 ব্যাটারি সীমাবদ্ধতা বন্ধ (রিমাইন্ডার ঠিক সময়ে বাজতে)", 0xFF2A3354.toInt()) {
+        setup.addView(permItem("🔋", "ব্যাটারি সীমাবদ্ধতা বন্ধ", {
+            (getSystemService(POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(packageName)
+        }) {
             try {
                 startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName")))
             } catch (e: Exception) {
                 try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (e2: Exception) {}
             }
         })
-        permRow.addView(chip("🔔 নোটিফিকেশন পড়ার অনুমতি (Notification access)", 0xFF2A3354.toInt()) {
-            runCatching { startActivity(NotifService.settingsIntent()) }
-        })
-        setup.addView(permRow)
-        setup.addView(label("Tecno/HiOS ফোনে রিমাইন্ডার ঠিকমতো বাজাতে: Settings → Apps → Novika → Battery → “No restrictions” এবং Autostart চালু রাখুন।", 12f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+        refreshPerms()
         setup.addView(Switch(this).apply {
             text = "নতুন মেসেজ/কল এলে পড়ে শোনাও"
             setTextColor(TEXT)
@@ -270,7 +305,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             }
             setPadding(0, dp(14), 0, 0)
         })
-        setup.addView(label("জরুরি (SOS) নম্বর — কমা দিয়ে একাধিক। “জরুরি” বা “SOS” বললে হ্যাঁ/না জিজ্ঞেস করে অবস্থানসহ এসএমএস যাবে।", 12f, MUTED).apply { setPadding(0, dp(12), 0, 0) })
+        setup.addView(label("জরুরি (SOS) নম্বর", 14f, bold = true).apply { setPadding(0, dp(14), 0, 0) })
         val sosField = field("যেমন: 01711xxxxxx, 01811xxxxxx", value = prefs.getString("sos_numbers", "") ?: "")
         sosField.inputType = InputType.TYPE_CLASS_PHONE
         sosField.addTextChangedListener(onText { prefs.edit().putString("sos_numbers", sosField.text.toString()).apply() })
@@ -278,8 +313,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val bk = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         bk.addView(chip("💾 ব্যাকআপ", 0xFF2A3354.toInt()) { backup() })
         bk.addView(chip("♻ রিস্টোর", 0xFF2A3354.toInt()) { restore() })
-        bk.addView(chip("🔄 আপডেট চেক", 0xFF2A3354.toInt()) { checkUpdate(true) })
-        setup.addView(label("ব্যাকআপে Actions, Q&A, রিমাইন্ডার, ডাকনাম, নোট, সেটিংস থাকে (AI key থাকে না)।", 12f, MUTED).apply { setPadding(0, dp(12), 0, 0) })
         setup.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(bk) })
         val sw = Switch(this).apply {
             text = "ভাসমান মাইক বাটন (যেকোনো অ্যাপের ওপরে)"
@@ -300,8 +333,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(0, dp(14), 0, 0)
         }
         setup.addView(ask)
-        setup.addView(label("বন্ধ থাকলে: নোভিকা পাঠানোর আগে ৩ সেকেন্ড দেখায়, ⏹ চাপলে বা 🎤 চেপে “থামো” বললে থামে। চালু থাকলে জিজ্ঞেস করে, আপনি “হ্যাঁ” বা “না” বললেই হয়। টাকা-পয়সা বা ডিলিটের আগে সবসময় জিজ্ঞেস করে।", 12f, MUTED)
-            .apply { setPadding(0, dp(6), 0, 0) })
         setup.addView(seek("ভাসমান মাইকের স্বচ্ছতা", 20, 100, "balpha", 90, "%"))
         setup.addView(seek("ভাসমান মাইকের সাইজ", 30, 70, "bsize", 44, "dp"))
         root.addView(setup)
@@ -338,8 +369,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         // প্রোভাইডার কার্ড
         val prov = card()
         prov.addView(label("AI প্রোভাইডার", 18f, bold = true))
-        prov.addView(label("ওপরেরটি আগে চলে। একটির লিমিট শেষ হলে কাজের মাঝখান থেকেই পরেরটিতে চলে যায়।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(4)) })
         providerList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         prov.addView(providerList)
         prov.addView(chip("＋ প্রোভাইডার যোগ করুন") { pickPreset() })
@@ -354,10 +383,9 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val remind = remindCard(); root.addView(remind); cards["remind"] = remind
         val nick = nickCard(); root.addView(nick); cards["nick"] = nick
         val quiet = quietCard(); root.addView(quiet); cards["quiet"] = quiet
+        val upd = updateCard(); root.addView(upd); cards["update"] = upd
         val log = logCard(); root.addView(log); cards["log"] = log
-        val note = label(
-            "কাজ চলার সময় স্ক্রিনের লেখা আপনার বাছাই করা AI কোম্পানির সার্ভারে যায় (পাসওয়ার্ড ঘর বাদে)। key শুধু এই ফোনে থাকে। পাঠানো/পোস্ট/ডিলিটের আগে নোভিকা সবসময় জিজ্ঞেস করে।",
-            12f, MUTED).apply { setPadding(0, dp(18), 0, 0) }
+        val note = label("স্ক্রিনের লেখা আপনার বাছাই করা AI সার্ভারে যায় (পাসওয়ার্ড ঘর বাদে)। key শুধু এই ফোনে থাকে।", 11f, MUTED).apply { setPadding(0, dp(18), 0, 0) }
         root.addView(note)
         cards["note"] = note
         buildDrawer()
@@ -373,6 +401,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     override fun onResume() {
         super.onResume()
         runCatching { Quiet.tick(this); if (::quietList.isInitialized) refreshQuiet() }
+        refreshPerms()
         if (prefs.getString("pending_page", null) == "medit") {
             prefs.edit().remove("pending_page").apply()
             prefs.getString("macro_draft", null)?.let { runCatching { draft = Macros.fromJson(org.json.JSONObject(it)) } }
@@ -413,15 +442,29 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             setPadding(dp(20), insetTop + dp(24), dp(20), dp(20))
         }
         drawerView.addView(label("Novika", 26f, bold = true))
-        drawerView.addView(label("মেনু", 13f, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
-        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "🌙  নীরব সময় (Quiet)" to "quiet", "🏷  Nicknames (ডাকনাম)" to "nick", "🧾  লগ (Log)" to "log", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
-            drawerView.addView(label(title, 17f).apply {
-                setPadding(dp(8), dp(14), dp(8), dp(14))
+        drawerView.addView(label("মেনু", 13f, MUTED).apply { setPadding(0, 0, 0, dp(8)) })
+        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "🌙  নীরব সময় (Quiet)" to "quiet", "🏷  Nicknames (ডাকনাম)" to "nick", "🧾  লগ (Log)" to "log", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov", "🔄  আপডেট" to "update")) {
+            val item = label(title, 16f).apply {
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
                 setOnClickListener { showPage(key); drawer(false) }
-            })
+            }
+            drawerItems[key] = item
+            drawerView.addView(item)
         }
+        paintDrawer("home")
         frame.addView(drawerView, FrameLayout.LayoutParams(dp(280), -1))
         drawerView.translationX = -dp(300).toFloat()
+    }
+
+    private val drawerItems = LinkedHashMap<String, TextView>()
+
+    private fun paintDrawer(active: String) {
+        for ((k, v) in drawerItems) {
+            val on = k == active
+            v.background = bg(if (on) 0x336C63FF else 0xFF0F1426.toInt(), 14, if (on) ACCENT else STROKE)
+            v.setTextColor(if (on) Color.WHITE else TEXT)
+        }
     }
 
     private fun drawer(open: Boolean) {
@@ -438,11 +481,54 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (key == "log") refreshLog()
         if (key == "nick") refreshNicks()
         if (key == "quiet") refreshQuiet()
+        if (key == "update") refreshUpdatePage()
+        paintDrawer(key)
         scroll.scrollTo(0, 0)
     }
 
     override fun onBackPressed() {
         if (drawerOpen) drawer(false) else super.onBackPressed()
+    }
+
+    // ---------------- আপডেট ----------------
+
+    private lateinit var updStatus: TextView
+    private lateinit var updDownload: TextView
+    private var updUrl = ""
+
+    private fun updateCard(): LinearLayout {
+        val c = card()
+        c.addView(label("🔄 আপডেট", 18f, bold = true))
+        c.addView(label("বর্তমান ভার্সন: build-${Updater.current(this)}", 15f).apply { setPadding(0, dp(10), 0, 0) })
+        updStatus = label("", 14f, MUTED).apply { setPadding(0, dp(6), 0, 0) }
+        c.addView(updStatus)
+        c.addView(chip("🔄 আপডেট চেক করুন") { refreshUpdatePage() })
+        updDownload = chip("⬇ ডাউনলোড ও ইনস্টল", GOOD) {
+            if (updUrl.isNotEmpty()) try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(updUrl))) } catch (e: Exception) {}
+        }.apply { visibility = View.GONE }
+        c.addView(updDownload)
+        return c
+    }
+
+    private fun refreshUpdatePage() {
+        updStatus.text = "চেক করা হচ্ছে…"
+        updDownload.visibility = View.GONE
+        Thread {
+            val r = Updater.latest()
+            val cur = Updater.current(this)
+            runOnUiThread {
+                when {
+                    r == null -> updStatus.text = "আপডেট দেখা গেল না — ইন্টারনেট দেখুন"
+                    r.build > cur -> {
+                        updStatus.text = "🔔 নতুন ভার্সন build-${r.build} এসেছে"
+                        updStatus.setTextColor(GOOD)
+                        updUrl = r.url
+                        updDownload.visibility = View.VISIBLE
+                    }
+                    else -> { updStatus.text = "✓ আপনার ভার্সনই সর্বশেষ"; updStatus.setTextColor(MUTED) }
+                }
+            }
+        }.start()
     }
 
     // ---------------- আপডেট চেক, ব্যাকআপ ----------------
@@ -567,8 +653,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun macrosCard(): LinearLayout {
         val c = card()
         c.addView(label("Actions (Macros)", 18f, bold = true))
-        c.addView(label("একটি বাক্য (ট্রিগার) বলে একসাথে অনেক কাজ চালান — অ্যাপ খোলা, চ্যাট খোলা, বাটনে ক্লিক, স্ক্রল ইত্যাদি। ধাপগুলো হাতে বানাতে পারেন, অথবা “রেকর্ড” চেপে নিজে একবার করে দেখালেই নোভিকা শিখে নেয়। পরে ট্রিগারের ≥৫০% শব্দ বললেই চলবে।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(6)) })
         c.addView(chip("＋ নতুন Action") {
             draft = Macros.Macro(System.currentTimeMillis(), "", "", emptyList())
             fillEditor()
@@ -587,7 +671,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (m in list) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = bg(0xFF0F1426.toInt(), 14)
+                background = bg(0xFF0F1426.toInt(), 14, STROKE)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             }
@@ -772,8 +856,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun remindCard(): LinearLayout {
         val c = card()
         c.addView(label("Reminders", 18f, bold = true))
-        c.addView(label("সময় ও লেখা ঠিক করুন। সময় হলে নোভিকা শব্দ করে ভয়েসে লেখাটা ৩ বার পড়ে শোনাবে — যাতে কাজ মিস না হয়।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(4)) })
         remText = field("কী মনে করাতে হবে (যেমন: ওষুধ খাও)").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
@@ -801,7 +883,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             refreshReminders()
             Toast.makeText(this, "১০ সেকেন্ডে শব্দ ও ভয়েস আসবে (নোটিফিকেশন অনুমতি দিন)", Toast.LENGTH_LONG).show()
         })
-        c.addView(label("ভয়েসেও বলতে পারেন: “৫ মিনিট পরে মনে করিয়ে দাও চুলা বন্ধ করতে” বা “কাল সকাল ৮টায় মনে করিয়ে দাও ওষুধ খেতে”। না বাজলে সেটআপে “ব্যাটারি সীমাবদ্ধতা বন্ধ” করুন।", 12f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
         c.addView(chip("🔊 ভয়েস সেটিংস (বাংলা ভয়েস ইনস্টল)", 0xFF2A3354.toInt()) {
             try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (e: Exception) {
                 try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) {}
@@ -830,7 +911,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (r in list) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = bg(0xFF0F1426.toInt(), 14)
+                background = bg(0xFF0F1426.toInt(), 14, STROKE)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             }
@@ -1010,14 +1091,11 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun quietCard(): LinearLayout {
         val c = card()
         c.addView(label("🌙 নীরব সময় (Quiet)", 18f, bold = true))
-        c.addView(label("নির্দিষ্ট সময় থেকে নির্দিষ্ট সময় পর্যন্ত: রিং/অ্যালার্ম/নোটিফিকেশন/মিডিয়া ভলিউম ০%, Do Not Disturb চালু, চোখের আরাম ও ডিম। সময় শেষে সব আগের মতো হয়ে যায়।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(4)) })
         quietPolicy = label("", 13f, MUTED).apply { setPadding(0, dp(6), 0, 0) }
         c.addView(quietPolicy)
         c.addView(chip("🔕 Do Not Disturb অ্যাক্সেস দিন", 0xFF2A3354.toInt()) {
             try { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (e: Exception) {}
         })
-        c.addView(label("⚠ নীরব সময়ে অ্যালার্ম ক্লকও বাজবে না (ভলিউম ০%)। অ্যান্ড্রয়েড অ্যাপকে ফোনের নিজস্ব “Extra dim” সুইচ চালাতে দেয় না — তাই নোভিকা নিজের ওভারলে দিয়ে গরম রঙ ও ডিম করে।", 12f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
         c.addView(chip("＋ নতুন নীরব সময়", GOOD) { editQuiet(null) })
         quietList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         c.addView(quietList)
@@ -1036,7 +1114,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (s in list) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = bg(0xFF0F1426.toInt(), 14)
+                background = bg(0xFF0F1426.toInt(), 14, STROKE)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             }
@@ -1136,8 +1214,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun nickCard(): LinearLayout {
         val c = card()
         c.addView(label("🏷 Nicknames (ডাকনাম)", 18f, bold = true))
-        c.addView(label("কন্টাক্ট থেকে একজনকে বেছে তাকে ছোট নাম দিন, যেমন Cat বা ক্যাট। তারপর বলুন “Whatsapp msg Cat কে Hi বলো” বা “Whatsapp call Cat” — নোভিকা সরাসরি ওই নম্বরে WhatsApp খুলবে। একই নম্বরের সব ডাকনাম একটা কার্ডেই থাকে।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(4)) })
         c.addView(chip("＋ কন্টাক্ট বেছে ডাকনাম দিন", GOOD) { pickContactForNick() })
         nickSearch = field("🔍 খুঁজুন: ডাকনাম, নাম বা নম্বর")
         nickSearch.addTextChangedListener(onText { refreshNicks() })
@@ -1162,7 +1238,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         for (g in groups) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = bg(0xFF0F1426.toInt(), 14)
+                background = bg(0xFF0F1426.toInt(), 14, STROKE)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
             }
@@ -1246,8 +1322,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun logCard(): LinearLayout {
         val c = card()
         c.addView(label("🧾 লগ (Log)", 18f, bold = true))
-        c.addView(label("নোভিকা কী শুনল, কী বুঝল, কোথায় আটকাল — সব এখানে লেখা থাকে। কিছু কাজ না করলে 📋 কপি চেপে লেখাটা আমাকে পাঠান, আমি কারণ খুঁজে ঠিক করব।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(4)) })
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(chip("🔄 রিফ্রেশ", 0xFF2A3354.toInt()) { refreshLog() })
         row.addView(chip("📋 কপি", ACCENT) {
@@ -1276,8 +1350,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private fun qaCard(): LinearLayout {
         val c = card()
         c.addView(label("Q&A Database", 18f, bold = true))
-        c.addView(label("প্রশ্ন ও উত্তর যোগ করুন। পরে মাইকে (বা লিখে) একই প্রশ্ন, অথবা অন্তত ৫০% শব্দ মিললে নোভিকা ভয়েসে ওই উত্তর দেবে। যত খুশি প্রশ্ন রাখা যায়।", 13f, MUTED)
-            .apply { setPadding(0, dp(6), 0, dp(4)) })
         qaQ = field("প্রশ্ন (যেমন: তোমার নাম কী)").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
@@ -1310,7 +1382,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         list.forEachIndexed { i, it ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = bg(0xFF0F1426.toInt(), 14)
+                background = bg(0xFF0F1426.toInt(), 14, STROKE)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = dp(8) }
@@ -1351,7 +1423,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         list.forEachIndexed { i, p ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = bg(0xFF0F1426.toInt(), 14)
+                background = bg(0xFF0F1426.toInt(), 14, STROKE)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = dp(8) }
