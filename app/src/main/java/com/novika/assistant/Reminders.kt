@@ -105,9 +105,12 @@ object Speaker {
     class Handle {
         @Volatile var tts: TextToSpeech? = null
         @Volatile var cancelled = false
+        @Volatile var player: android.media.MediaPlayer? = null
         fun stop() {
             cancelled = true
             runCatching { tts?.stop(); tts?.shutdown() }
+            runCatching { player?.stop(); player?.release() }
+            player = null
         }
     }
 
@@ -118,7 +121,60 @@ object Speaker {
         return false
     }
 
+    /** ব্যবহারকারীর বাছা শব্দ: ভয়েস (TTS) / নিজের অডিও ফাইল বা রেকর্ড / শুধু বিপ */
     fun speak(ctx: Context, text: String, repeat: Int = 3, done: (() -> Unit)? = null): Handle {
+        val p = ctx.getSharedPreferences("novika", Context.MODE_PRIVATE)
+        val mode = p.getString("rem_mode", "tts") ?: "tts"
+        if (mode == "file" || mode == "beep") {
+            val f = p.getString("rem_file", "") ?: ""
+            if (mode == "beep" || java.io.File(f).exists()) {
+                val h = playSound(ctx, mode, f, done) { speakTts(ctx, text, repeat, done) }
+                if (h != null) return h
+            }
+        }
+        return speakTts(ctx, text, repeat, done)
+    }
+
+    private fun playSound(ctx: Context, mode: String, file: String, done: (() -> Unit)?, fallback: () -> Unit): Handle? {
+        val h = Handle()
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val uri = if (mode == "file") android.net.Uri.fromFile(java.io.File(file))
+        else android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM)
+            ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+        if (uri == null) return null
+        var left = if (mode == "file") 2 else 1
+        fun start() {
+            val mp = android.media.MediaPlayer()
+            h.player = mp
+            try {
+                mp.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ALARM)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
+                )
+                mp.setDataSource(ctx, uri)
+                mp.setOnCompletionListener {
+                    runCatching { it.release() }
+                    h.player = null
+                    left--
+                    if (left > 0 && !h.cancelled) start() else done?.invoke()
+                }
+                mp.setOnErrorListener { m, _, _ -> runCatching { m.release() }; h.player = null; done?.invoke(); true }
+                mp.prepare()
+                mp.start()
+            } catch (e: Exception) {
+                runCatching { mp.release() }
+                h.player = null
+                Diag.log("reminder", "শব্দ বাজানো যায়নি: ${e.message} — ভয়েসে ফিরলাম")
+                fallback()
+            }
+        }
+        start()
+        if (mode == "beep") main.postDelayed({ if (!h.cancelled) { h.stop(); done?.invoke() } }, 7000)
+        return h
+    }
+
+    private fun speakTts(ctx: Context, text: String, repeat: Int, done: (() -> Unit)?): Handle {
         val h = Handle()
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         var t: TextToSpeech? = null
@@ -131,6 +187,13 @@ object Speaker {
             }
             h.tts = e
             if (!banglaOk(e)) e.setLanguage(Locale.getDefault())
+            runCatching {
+                val pr = ctx.getSharedPreferences("novika", Context.MODE_PRIVATE)
+                val vn = pr.getString("rem_voice", "") ?: ""
+                if (vn.isNotEmpty()) e.voices?.firstOrNull { it.name == vn }?.let { e.voice = it }
+                e.setSpeechRate(pr.getInt("rem_rate", 100) / 100f)
+                e.setPitch(pr.getInt("rem_pitch", 100) / 100f)
+            }
             runCatching {
                 e.setAudioAttributes(
                     android.media.AudioAttributes.Builder()
@@ -211,5 +274,6 @@ class ReminderReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         Reminders.rescheduleAll(ctx)
+        Quiet.tick(ctx)
     }
 }

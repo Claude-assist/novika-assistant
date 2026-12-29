@@ -116,6 +116,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         Diag.init(this)
         Diag.log("service", "সার্ভিস চালু")
         startReminderPoll()
+        Quiet.tick(this)
         tts = TextToSpeech(this, this)
         main.post { buildOverlay(); refreshBubble() }
     }
@@ -1471,6 +1472,38 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         runPhrase(p)
     }
 
+
+    // ---------------- চোখের আরাম / ডিম ওভারলে ----------------
+
+    private var eyeView: FrameLayout? = null
+    private var eyeKey = ""
+
+    fun eyeCare(warm: Boolean, dimPct: Int) {
+        val key = "$warm/$dimPct"
+        main.post {
+            if (key == eyeKey && (eyeView != null || (!warm && dimPct <= 0))) return@post
+            val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+            runCatching { eyeView?.let { wm.removeView(it) } }
+            eyeView = null
+            eyeKey = key
+            if (!warm && dimPct <= 0) return@post
+            val c = FrameLayout(this)
+            if (warm) c.addView(View(this).apply { setBackgroundColor(0x40FF8A00) }, FrameLayout.LayoutParams(-1, -1))
+            if (dimPct > 0) {
+                val a = (dimPct.coerceAtMost(80) * 255 / 100)
+                c.addView(View(this).apply { setBackgroundColor(a shl 24) }, FrameLayout.LayoutParams(-1, -1))
+            }
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            runCatching { wm.addView(c, lp); eyeView = c }
+        }
+    }
+
     // ---------------- রিমাইন্ডার ব্যাকআপ-চেক (অ্যালার্ম না এলেও সার্ভিস চালু থাকলে বাজবে) ----------------
 
     private var reminderPoll: Runnable? = null
@@ -1479,6 +1512,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
         if (reminderPoll != null) return
         val r = object : Runnable {
             override fun run() {
+                runCatching { Quiet.tick(this@NovikaService) }
                 runCatching {
                     val now = System.currentTimeMillis()
                     for (x in Reminders.load(this@NovikaService)) {

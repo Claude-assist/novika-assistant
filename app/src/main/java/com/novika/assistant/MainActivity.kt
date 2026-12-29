@@ -353,6 +353,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         val medit = meditCard(); root.addView(medit); cards["medit"] = medit
         val remind = remindCard(); root.addView(remind); cards["remind"] = remind
         val nick = nickCard(); root.addView(nick); cards["nick"] = nick
+        val quiet = quietCard(); root.addView(quiet); cards["quiet"] = quiet
         val log = logCard(); root.addView(log); cards["log"] = log
         val note = label(
             "কাজ চলার সময় স্ক্রিনের লেখা আপনার বাছাই করা AI কোম্পানির সার্ভারে যায় (পাসওয়ার্ড ঘর বাদে)। key শুধু এই ফোনে থাকে। পাঠানো/পোস্ট/ডিলিটের আগে নোভিকা সবসময় জিজ্ঞেস করে।",
@@ -371,6 +372,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
 
     override fun onResume() {
         super.onResume()
+        runCatching { Quiet.tick(this); if (::quietList.isInitialized) refreshQuiet() }
         if (prefs.getString("pending_page", null) == "medit") {
             prefs.edit().remove("pending_page").apply()
             prefs.getString("macro_draft", null)?.let { runCatching { draft = Macros.fromJson(org.json.JSONObject(it)) } }
@@ -412,7 +414,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         drawerView.addView(label("Novika", 26f, bold = true))
         drawerView.addView(label("মেনু", 13f, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
-        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "🏷  Nicknames (ডাকনাম)" to "nick", "🧾  লগ (Log)" to "log", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
+        for ((title, key) in listOf("🏠  Home" to "home", "💬  Q&A Database" to "qa", "⚡  Actions (Macros)" to "macros", "⏰  Reminders" to "remind", "🌙  নীরব সময় (Quiet)" to "quiet", "🏷  Nicknames (ডাকনাম)" to "nick", "🧾  লগ (Log)" to "log", "📖  Manual" to "cmds", "⚙  Setup" to "setup", "🤖  AI Providers" to "prov")) {
             drawerView.addView(label(title, 17f).apply {
                 setPadding(dp(8), dp(14), dp(8), dp(14))
                 setOnClickListener { showPage(key); drawer(false) }
@@ -435,6 +437,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         }
         if (key == "log") refreshLog()
         if (key == "nick") refreshNicks()
+        if (key == "quiet") refreshQuiet()
         scroll.scrollTo(0, 0)
     }
 
@@ -804,6 +807,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) {}
             }
         })
+        addSoundSettings(c)
         c.addView(chip("＋ রিমাইন্ডার সেভ", GOOD) {
             val t = remText.text.toString().trim()
             if (t.isEmpty() || remAt <= System.currentTimeMillis()) {
@@ -838,6 +842,245 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             row.addView(a)
             remList.addView(row)
         }
+    }
+
+
+    // ---------------- রিমাইন্ডারের শব্দ ----------------
+
+    private val PICK_SOUND = 23
+    private var recorder: android.media.MediaRecorder? = null
+    private lateinit var soundInfo: TextView
+
+    private fun soundStatus() {
+        val m = prefs.getString("rem_mode", "tts")
+        val vn = prefs.getString("rem_voice", "") ?: ""
+        soundInfo.text = "এখনকার শব্দ: " + when (m) {
+            "file" -> "🎵 নিজের অডিও/রেকর্ড"
+            "beep" -> "🔔 শুধু রিংটোন"
+            else -> "🗣 ভয়েস" + if (vn.isNotEmpty()) " ($vn)" else " (ডিফল্ট)"
+        } + " • স্পিড ${prefs.getInt("rem_rate", 100)}% • পিচ ${prefs.getInt("rem_pitch", 100)}%"
+    }
+
+    private fun slider(title: String, key: String, min: Int, max: Int): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val t = label("$title: ${prefs.getInt(key, 100)}%", 13f, MUTED).apply { setPadding(0, dp(8), 0, 0) }
+        row.addView(t)
+        row.addView(SeekBar(this).apply {
+            this.max = max - min
+            progress = prefs.getInt(key, 100) - min
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, v: Int, u: Boolean) {
+                    t.text = "$title: ${v + min}%"
+                    if (u) { prefs.edit().putInt(key, v + min).apply(); soundStatus() }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        return row
+    }
+
+    private fun addSoundSettings(c: LinearLayout) {
+        c.addView(label("🔊 রিমাইন্ডারের শব্দ", 16f, bold = true).apply { setPadding(0, dp(16), 0, 0) })
+        soundInfo = label("", 13f, MUTED).apply { setPadding(0, dp(4), 0, 0) }
+        c.addView(soundInfo)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(chip("🗣 ভয়েস", 0xFF2A3354.toInt()) { prefs.edit().putString("rem_mode", "tts").apply(); soundStatus() })
+        row.addView(chip("🔔 শুধু রিংটোন", 0xFF2A3354.toInt()) { prefs.edit().putString("rem_mode", "beep").apply(); soundStatus() })
+        c.addView(row)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(chip("🎙 ভয়েস বাছুন", 0xFF2A3354.toInt()) { pickVoice() })
+        row2.addView(chip("🎵 অডিও ফাইল", 0xFF2A3354.toInt()) {
+            val i = Intent(Intent.ACTION_GET_CONTENT).apply { type = "audio/*"; addCategory(Intent.CATEGORY_OPENABLE) }
+            try { startActivityForResult(i, PICK_SOUND) } catch (e: Exception) { Toast.makeText(this, "ফাইল বাছাই খোলা গেল না", Toast.LENGTH_SHORT).show() }
+        })
+        c.addView(row2)
+        val rec = chip("⏺ নিজের গলা রেকর্ড (চাপুন, আবার চাপলে থামবে)", 0xFF7A2E3A.toInt()) {}
+        rec.setOnClickListener { toggleRecord(rec) }
+        c.addView(rec)
+        c.addView(slider("স্পিড", "rem_rate", 50, 200))
+        c.addView(slider("পিচ", "rem_pitch", 50, 200))
+        c.addView(chip("▶ এই শব্দ টেস্ট করুন", GOOD) {
+            Speaker.speak(this, "এটা নোভিকার টেস্ট রিমাইন্ডার", 1)
+        })
+        soundStatus()
+    }
+
+    private fun pickVoice() {
+        var t: TextToSpeech? = null
+        t = TextToSpeech(applicationContext) { st ->
+            val e = t
+            if (st != TextToSpeech.SUCCESS || e == null) { Toast.makeText(this, "TTS চালু হয়নি", Toast.LENGTH_SHORT).show(); return@TextToSpeech }
+            val all = runCatching { e.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+            val bn = all.filter { it.locale.language == "bn" }
+            val list = (if (bn.isNotEmpty()) bn else all.filter { it.locale.language == "en" }.take(12)).sortedBy { it.name }
+            runOnUiThread {
+                if (list.isEmpty()) {
+                    Toast.makeText(this, "কোনো ভয়েস পাওয়া যায়নি — ভয়েস সেটিংস থেকে বাংলা ইনস্টল করুন", Toast.LENGTH_LONG).show()
+                } else {
+                    val names = (listOf("ডিফল্ট") + list.map { it.name + if (it.isNetworkConnectionRequired) " ☁" else "" }).toTypedArray()
+                    AlertDialog.Builder(this).setTitle("ভয়েস বাছুন").setItems(names) { _, i ->
+                        val vn = if (i == 0) "" else list[i - 1].name
+                        prefs.edit().putString("rem_voice", vn).putString("rem_mode", "tts").apply()
+                        soundStatus()
+                        Speaker.speak(this, "এটা নোভিকার টেস্ট রিমাইন্ডার", 1)
+                    }.show()
+                }
+                runCatching { e.shutdown() }
+            }
+        }
+    }
+
+    private fun toggleRecord(btn: TextView) {
+        if (recorder != null) {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            recorder = null
+            prefs.edit().putString("rem_file", java.io.File(filesDir, "rem_voice.m4a").absolutePath).putString("rem_mode", "file").apply()
+            btn.text = "⏺ নিজের গলা রেকর্ড (চাপুন, আবার চাপলে থামবে)"
+            Toast.makeText(this, "রেকর্ড সেভ হলো ✓ — টেস্ট করে দেখুন", Toast.LENGTH_SHORT).show()
+            soundStatus()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 8)
+            Toast.makeText(this, "মাইক পারমিশন দিয়ে আবার চাপুন", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val f = java.io.File(filesDir, "rem_voice.m4a")
+            val r = android.media.MediaRecorder()
+            r.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+            r.setOutputFile(f.absolutePath)
+            r.prepare(); r.start()
+            recorder = r
+            btn.text = "⏹ রেকর্ড হচ্ছে… থামাতে চাপুন"
+        } catch (e: Exception) {
+            recorder = null
+            Toast.makeText(this, "রেকর্ড শুরু হয়নি: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---------------- নীরব সময় (Quiet) ----------------
+
+    private lateinit var quietList: LinearLayout
+    private lateinit var quietPolicy: TextView
+
+    private fun quietCard(): LinearLayout {
+        val c = card()
+        c.addView(label("🌙 নীরব সময় (Quiet)", 18f, bold = true))
+        c.addView(label("নির্দিষ্ট সময় থেকে নির্দিষ্ট সময় পর্যন্ত: রিং/অ্যালার্ম/নোটিফিকেশন/মিডিয়া ভলিউম ০%, Do Not Disturb চালু, চোখের আরাম ও ডিম। সময় শেষে সব আগের মতো হয়ে যায়।", 13f, MUTED)
+            .apply { setPadding(0, dp(6), 0, dp(4)) })
+        quietPolicy = label("", 13f, MUTED).apply { setPadding(0, dp(6), 0, 0) }
+        c.addView(quietPolicy)
+        c.addView(chip("🔕 Do Not Disturb অ্যাক্সেস দিন", 0xFF2A3354.toInt()) {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) } catch (e: Exception) {}
+        })
+        c.addView(label("⚠ নীরব সময়ে অ্যালার্ম ক্লকও বাজবে না (ভলিউম ০%)। অ্যান্ড্রয়েড অ্যাপকে ফোনের নিজস্ব “Extra dim” সুইচ চালাতে দেয় না — তাই নোভিকা নিজের ওভারলে দিয়ে গরম রঙ ও ডিম করে।", 12f, MUTED).apply { setPadding(0, dp(6), 0, 0) })
+        c.addView(chip("＋ নতুন নীরব সময়", GOOD) { editQuiet(null) })
+        quietList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(quietList)
+        return c
+    }
+
+    private fun refreshQuiet() {
+        quietPolicy.text = if (Quiet.policyOk(this)) "✅ DND অ্যাক্সেস দেওয়া আছে" else "⚠ DND অ্যাক্সেস দেওয়া নেই — নিচের বাটনে চেপে Novika চালু করুন (নইলে শুধু ভলিউম ০% হবে)"
+        quietList.removeAllViews()
+        val list = Quiet.load(this)
+        if (list.isEmpty()) quietList.addView(label("কোনো নীরব সময় নেই।", 14f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        val applied = Quiet.isApplied(this)
+        if (applied) {
+            quietList.addView(chip("⏹ এখনই নীরব মোড বন্ধ করুন (আগের অবস্থায়)", BAD) { Quiet.stopNow(this); refreshQuiet() })
+        }
+        for (s in list) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = bg(0xFF0F1426.toInt(), 14)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            row.addView(label((if (s.name.isBlank()) "নীরব সময়" else s.name) + "  " + Quiet.hm(s.start) + " → " + Quiet.hm(s.end), 15f, ACCENT, bold = true))
+            val what = listOfNotNull(if (s.vol) "ভলিউম ০%" else null, if (s.dnd) "DND" else null, if (s.eye) "চোখের আরাম" else null, if (s.dim > 0) "ডিম ${s.dim}%" else null)
+            row.addView(label(Quiet.daysText(s.days) + " • " + what.joinToString(", "), 13f, MUTED).apply { setPadding(0, dp(4), 0, 0) })
+            row.addView(Switch(this).apply {
+                text = "চালু"
+                setTextColor(TEXT)
+                isChecked = s.enabled
+                setOnCheckedChangeListener { _, on -> Quiet.upsert(this@MainActivity, s.copy(enabled = on)); refreshQuiet() }
+            })
+            val a = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            a.addView(chip("✎ এডিট", 0xFF2A3354.toInt()) { editQuiet(s) })
+            a.addView(chip("▶ এখনই চালান", 0xFF2A3354.toInt()) { Quiet.startNow(this, s); refreshQuiet() })
+            a.addView(chip("🗑", BAD) { Quiet.remove(this, s.id); refreshQuiet() })
+            row.addView(a)
+            quietList.addView(row)
+        }
+    }
+
+    private fun editQuiet(old: Quiet.S?) {
+        var start = old?.start ?: 22 * 60
+        var end = old?.end ?: 6 * 60
+        var days = old?.days ?: Quiet.ALL_DAYS
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(CARD)
+            setPadding(dp(18), dp(14), dp(18), dp(8))
+        }
+        val name = field("নাম (যেমন: রাতের ঘুম)", value = old?.name ?: "")
+        box.addView(name)
+        val startB = chip("", 0xFF2A3354.toInt()) {}
+        val endB = chip("", 0xFF2A3354.toInt()) {}
+        fun refreshTimes() { startB.text = "শুরু: " + Quiet.hm(start); endB.text = "শেষ: " + Quiet.hm(end) }
+        refreshTimes()
+        startB.setOnClickListener { TimePickerDialog(this, { _, h, m -> start = h * 60 + m; refreshTimes() }, start / 60, start % 60, false).show() }
+        endB.setOnClickListener { TimePickerDialog(this, { _, h, m -> end = h * 60 + m; refreshTimes() }, end / 60, end % 60, false).show() }
+        val tr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tr.addView(startB); tr.addView(endB)
+        box.addView(tr)
+        box.addView(label("কোন কোন দিন", 13f, MUTED).apply { setPadding(0, dp(10), 0, 0) })
+        val names = listOf("রবি", "সোম", "মঙ্গল", "বুধ", "বৃহ", "শুক্র", "শনি")
+        val dr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (i in 0..6) {
+            val d = TextView(this).apply {
+                text = names[i]; textSize = 12f; gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(3) }
+            }
+            fun paint() { d.background = bg(if (((days shr i) and 1) == 1) ACCENT else 0xFF2A3354.toInt(), 10); d.setTextColor(Color.WHITE) }
+            paint()
+            d.setOnClickListener { days = days xor (1 shl i); paint() }
+            dr.addView(d)
+        }
+        box.addView(dr)
+        fun sw(t: String, v: Boolean) = Switch(this).apply { text = t; setTextColor(TEXT); isChecked = v; setPadding(0, dp(8), 0, 0) }
+        val sVol = sw("সব ভলিউম ০% (রিং, অ্যালার্ম, নোটিফিকেশন, মিডিয়া)", old?.vol ?: true)
+        val sDnd = sw("Do Not Disturb চালু", old?.dnd ?: true)
+        val sEye = sw("চোখের আরাম (গরম রঙ)", old?.eye ?: true)
+        box.addView(sVol); box.addView(sDnd); box.addView(sEye)
+        var dim = old?.dim ?: 30
+        val dimT = label("ডিম (এক্সট্রা ডিম): ${if (dim == 0) "বন্ধ" else "$dim%"}", 13f, MUTED).apply { setPadding(0, dp(10), 0, 0) }
+        box.addView(dimT)
+        box.addView(SeekBar(this).apply {
+            max = 70; progress = dim
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, v: Int, u: Boolean) { dim = v; dimT.text = "ডিম (এক্সট্রা ডিম): ${if (v == 0) "বন্ধ" else "$v%"}" }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        AlertDialog.Builder(this).setTitle(if (old == null) "নতুন নীরব সময়" else "নীরব সময় এডিট")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("সেভ") { _, _ ->
+                if (start == end) { Toast.makeText(this, "শুরু ও শেষ সময় এক হতে পারে না", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                if (days == 0) days = Quiet.ALL_DAYS
+                Quiet.upsert(this, Quiet.S(old?.id ?: System.currentTimeMillis(), name.text.toString().trim(), start, end, days,
+                    old?.enabled ?: true, sVol.isChecked, sDnd.isChecked, sEye.isChecked, dim))
+                refreshQuiet()
+                if (!Quiet.policyOk(this) && sDnd.isChecked) Toast.makeText(this, "DND চালাতে “Do Not Disturb অ্যাক্সেস” দিন", Toast.LENGTH_LONG).show()
+            }
+            .setNegativeButton("বাতিল", null).show()
     }
 
     // ---------------- Nicknames (ডাকনাম) ----------------
@@ -1194,6 +1437,16 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (resultCode == RESULT_OK && data?.data != null && (requestCode == BACKUP_REQ || requestCode == RESTORE_REQ)) {
             try { if (requestCode == BACKUP_REQ) writeBackup(data.data!!) else readBackup(data.data!!) }
             catch (e: Exception) { Toast.makeText(this, "ফাইল পড়া/লেখা যায়নি: ${e.message}", Toast.LENGTH_LONG).show() }
+            return
+        }
+        if (requestCode == PICK_SOUND && resultCode == RESULT_OK && data?.data != null) {
+            try {
+                val out = java.io.File(filesDir, "rem_sound.bin")
+                contentResolver.openInputStream(data.data!!)!!.use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+                prefs.edit().putString("rem_file", out.absolutePath).putString("rem_mode", "file").apply()
+                Toast.makeText(this, "অডিও সেট হলো ✓", Toast.LENGTH_SHORT).show()
+                soundStatus()
+            } catch (e: Exception) { Toast.makeText(this, "ফাইল নেওয়া যায়নি: ${e.message}", Toast.LENGTH_LONG).show() }
             return
         }
         if (requestCode != SPEECH || resultCode != RESULT_OK) return
