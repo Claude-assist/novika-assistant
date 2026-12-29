@@ -75,7 +75,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     private var remDaily = false
     private lateinit var heard: TextView
     private lateinit var answer: TextView
-    private lateinit var typed: EditText
     private lateinit var statusChips: LinearLayout
     private lateinit var updateBanner: TextView
     private var insetTop = 0
@@ -210,6 +209,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             if (::drawerView.isInitialized) drawerView.setPadding(dp(20), top + dp(24), dp(20), dp(20))
             ins
         }
+        if (savedInstanceState == null) showSplash()
         updateBanner = TextView(this).apply {
             textSize = 14f; setTextColor(Color.WHITE); visibility = View.GONE
             background = bg(0xFF2E7D5B.toInt(), 14)
@@ -238,12 +238,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             .apply { setPadding(0, dp(6), 0, dp(4)) }
         talkCard.addView(heard)
         talkCard.addView(answer)
-        typed = field("অথবা এখানে লিখে কাজ দিন")
-        talkCard.addView(typed)
-        talkCard.addView(chip("কাজটি করো ▶") {
-            val t = typed.text.toString().trim()
-            if (t.isNotEmpty()) { heard.text = "আপনি লিখলেন: $t"; dispatch(t) }
-        })
         langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         talkCard.addView(langRow)
         root.addView(talkCard)
@@ -490,6 +484,51 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         if (drawerOpen) drawer(false) else super.onBackPressed()
     }
 
+    // ---------------- স্প্ল্যাশ (টাইপিং ইফেক্ট) ----------------
+
+    private fun showSplash() {
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(BG)
+            isClickable = true
+        }
+        val logo = android.widget.ImageView(this).apply {
+            setImageResource(R.drawable.icon)
+            alpha = 0f; scaleX = 0.6f; scaleY = 0.6f
+            layoutParams = LinearLayout.LayoutParams(dp(110), dp(110))
+        }
+        val name = label("", 34f, bold = true, center = true).apply { setPadding(0, dp(22), 0, 0) }
+        val dev = label("", 13f, MUTED, center = true).apply { setPadding(dp(24), dp(14), dp(24), 0) }
+        box.addView(logo); box.addView(name); box.addView(dev)
+        frame.addView(box, FrameLayout.LayoutParams(-1, -1))
+        logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(500).start()
+        val n = "Novika"
+        val d = "Developer By Ahasanul Haque Akash"
+        var step = 0
+        val tick = object : Runnable {
+            override fun run() {
+                step++
+                when {
+                    step <= n.length -> { name.text = n.substring(0, step) + "▌"; h.postDelayed(this, 120) }
+                    step == n.length + 1 -> { name.text = n; h.postDelayed(this, 250) }
+                    step <= n.length + 1 + d.length -> {
+                        val k = step - n.length - 1
+                        dev.text = d.substring(0, k) + "▌"
+                        h.postDelayed(this, 52)
+                    }
+                    else -> {
+                        dev.text = d
+                        h.postDelayed({ box.animate().alpha(0f).setDuration(300).withEndAction { frame.removeView(box) }.start() }, 300)
+                    }
+                }
+            }
+        }
+        h.postDelayed(tick, 450)
+        box.setOnClickListener { box.animate().alpha(0f).setDuration(200).withEndAction { frame.removeView(box) }.start() }
+    }
+
     // ---------------- আপডেট ----------------
 
     private lateinit var updStatus: TextView
@@ -503,11 +542,30 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         updStatus = label("", 14f, MUTED).apply { setPadding(0, dp(6), 0, 0) }
         c.addView(updStatus)
         c.addView(chip("🔄 আপডেট চেক করুন") { refreshUpdatePage() })
-        updDownload = chip("⬇ ডাউনলোড ও ইনস্টল", GOOD) {
-            if (updUrl.isNotEmpty()) try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(updUrl))) } catch (e: Exception) {}
-        }.apply { visibility = View.GONE }
+        updDownload = chip("⬇ ডাউনলোড ও ইনস্টল", GOOD) { startInAppUpdate() }.apply { visibility = View.GONE }
         c.addView(updDownload)
         return c
+    }
+
+    private fun startInAppUpdate() {
+        if (updUrl.isEmpty()) return
+        if (!packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(this, "Novika-কে ইনস্টলের অনুমতি দিন, তারপর ফিরে এসে আবার চাপুন", Toast.LENGTH_LONG).show()
+            try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName"))) } catch (e: Exception) {}
+            return
+        }
+        updDownload.isEnabled = false
+        updStatus.setTextColor(MUTED)
+        updStatus.text = "ডাউনলোড হচ্ছে… 0%"
+        Thread {
+            val f = Updater.download(this, updUrl) { p -> runOnUiThread { updStatus.text = "ডাউনলোড হচ্ছে… $p%" } }
+            runOnUiThread {
+                updDownload.isEnabled = true
+                if (f == null) { updStatus.text = "ডাউনলোড হয়নি — ইন্টারনেট দেখে আবার চাপুন"; return@runOnUiThread }
+                updStatus.text = "ইনস্টল শুরু হচ্ছে… ফোনের প্রশ্নে “ইনস্টল” চাপুন"
+                if (!Updater.install(this, f)) updStatus.text = "ইনস্টল শুরু করা যায়নি"
+            }
+        }.start()
     }
 
     private fun refreshUpdatePage() {
@@ -545,9 +603,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                     r.build > cur -> {
                         updateBanner.text = "🔔 নতুন ভার্সন build-${r.build} এসেছে (আপনারটা build-$cur) — ডাউনলোড করতে চাপুন"
                         updateBanner.visibility = View.VISIBLE
-                        updateBanner.setOnClickListener {
-                            try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url))) } catch (e: Exception) {}
-                        }
+                        updateBanner.setOnClickListener { showPage("update") }
                     }
                     else -> { updateBanner.visibility = View.GONE; if (manual) Toast.makeText(this, "আপনার ভার্সনই সর্বশেষ (build-$cur)", Toast.LENGTH_SHORT).show() }
                 }
@@ -883,16 +939,12 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
             refreshReminders()
             Toast.makeText(this, "১০ সেকেন্ডে শব্দ ও ভয়েস আসবে (নোটিফিকেশন অনুমতি দিন)", Toast.LENGTH_LONG).show()
         })
-        c.addView(chip("🔊 ভয়েস সেটিংস (বাংলা ভয়েস ইনস্টল)", 0xFF2A3354.toInt()) {
-            try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (e: Exception) {
-                try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (e2: Exception) {}
-            }
-        })
         addSoundSettings(c)
         c.addView(chip("＋ রিমাইন্ডার সেভ", GOOD) {
-            val t = remText.text.toString().trim()
+            val fileMode = prefs.getString("rem_mode", "tts") == "file"
+            val t = remText.text.toString().trim().ifEmpty { if (fileMode) "রিমাইন্ডার" else "" }
             if (t.isEmpty() || remAt <= System.currentTimeMillis()) {
-                Toast.makeText(this, "লেখা দিন এবং ভবিষ্যতের সময় বাছুন", Toast.LENGTH_SHORT).show(); return@chip
+                Toast.makeText(this, if (fileMode) "ভবিষ্যতের সময় বাছুন" else "লেখা দিন এবং ভবিষ্যতের সময় বাছুন", Toast.LENGTH_SHORT).show(); return@chip
             }
             Reminders.add(this, t, remAt, remDaily)
             remText.setText(""); remAt = 0L; remWhen.text = "সময় বাছা হয়নি"
@@ -929,18 +981,17 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
     // ---------------- রিমাইন্ডারের শব্দ ----------------
 
     private val PICK_SOUND = 23
-    private var recorder: android.media.MediaRecorder? = null
     private lateinit var soundInfo: TextView
 
     private fun soundStatus() {
         val m = prefs.getString("rem_mode", "tts")
         val vn = prefs.getString("rem_voice", "") ?: ""
         soundInfo.text = "এখনকার শব্দ: " + when (m) {
-            "file" -> "🎵 নিজের অডিও/রেকর্ড"
-            "beep" -> "🔔 শুধু রিংটোন"
+            "file" -> "🎵 অডিও ফাইল"
             "gemini" -> "✨ Gemini ভয়েস (${prefs.getString("rem_gemini", "Kore")})"
             else -> "🗣 ভয়েস" + if (vn.isNotEmpty()) " ($vn)" else " (ডিফল্ট)"
-        } + " • স্পিড ${prefs.getInt("rem_rate", 100)}% • পিচ ${prefs.getInt("rem_pitch", 100)}%"
+        } + " • ${prefs.getInt("rem_repeat", 3)} বার"
+        if (::remText.isInitialized) remText.hint = if (m == "file") "শিরোনাম (টাইটেল)" else "কী মনে করাতে হবে (যেমন: ওষুধ খাও)"
     }
 
     private fun slider(title: String, key: String, min: Int, max: Int): LinearLayout {
@@ -967,26 +1018,28 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         soundInfo = label("", 13f, MUTED).apply { setPadding(0, dp(4), 0, 0) }
         c.addView(soundInfo)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(chip("🗣 ভয়েস", 0xFF2A3354.toInt()) { prefs.edit().putString("rem_mode", "tts").apply(); soundStatus() })
-        row.addView(chip("🔔 শুধু রিংটোন", 0xFF2A3354.toInt()) { prefs.edit().putString("rem_mode", "beep").apply(); soundStatus() })
+        row.addView(chip("🎙 ডিফল্ট ভয়েস বাছুন", 0xFF2A3354.toInt()) { pickVoice() })
+        row.addView(chip("✨ Gemini ভয়েস", 0xFF4B3FA0.toInt()) { pickGeminiVoice() })
         c.addView(row)
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(chip("🎙 ভয়েস বাছুন", 0xFF2A3354.toInt()) { pickVoice() })
-        row2.addView(chip("✨ Gemini ভয়েস (৩০টি)", 0xFF4B3FA0.toInt()) { pickGeminiVoice() })
-        row2.addView(chip("🎵 অডিও ফাইল", 0xFF2A3354.toInt()) {
+        c.addView(chip("🎵 অডিও ফাইল", 0xFF2A3354.toInt()) {
             val i = Intent(Intent.ACTION_GET_CONTENT).apply { type = "audio/*"; addCategory(Intent.CATEGORY_OPENABLE) }
             try { startActivityForResult(i, PICK_SOUND) } catch (e: Exception) { Toast.makeText(this, "ফাইল বাছাই খোলা গেল না", Toast.LENGTH_SHORT).show() }
         })
-        c.addView(row2)
-        val rec = chip("⏺ নিজের গলা রেকর্ড (চাপুন, আবার চাপলে থামবে)", 0xFF7A2E3A.toInt()) {}
-        rec.setOnClickListener { toggleRecord(rec) }
-        c.addView(rec)
+        val rr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        rr.addView(label("কতবার বাজবে", 14f), LinearLayout.LayoutParams(0, -2, 1f))
+        val cnt = label("", 16f, ACCENT, bold = true).apply { setPadding(dp(12), 0, dp(4), 0) }
+        fun paintCount() { cnt.text = "${prefs.getInt("rem_repeat", 3)} বার"; soundStatus() }
+        rr.addView(chip("−", 0xFF2A3354.toInt()) { prefs.edit().putInt("rem_repeat", (prefs.getInt("rem_repeat", 3) - 1).coerceAtLeast(1)).apply(); paintCount() })
+        rr.addView(cnt)
+        rr.addView(chip("＋", 0xFF2A3354.toInt()) { prefs.edit().putInt("rem_repeat", (prefs.getInt("rem_repeat", 3) + 1).coerceAtMost(10)).apply(); paintCount() })
+        rr.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        c.addView(rr)
         c.addView(slider("স্পিড", "rem_rate", 50, 200))
         c.addView(slider("পিচ", "rem_pitch", 50, 200))
         c.addView(chip("▶ এই শব্দ টেস্ট করুন", GOOD) {
-            Speaker.speak(this, "এটা নোভিকার টেস্ট রিমাইন্ডার", 1)
+            Speaker.speak(this, remText.text.toString().trim().ifEmpty { "এটা নোভিকার টেস্ট রিমাইন্ডার" }, 1)
         })
-        soundStatus()
+        paintCount()
     }
 
     private fun previewGemini(voice: String) {
@@ -1048,38 +1101,6 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
                 }
                 runCatching { e.shutdown() }
             }
-        }
-    }
-
-    private fun toggleRecord(btn: TextView) {
-        if (recorder != null) {
-            runCatching { recorder?.stop() }
-            runCatching { recorder?.release() }
-            recorder = null
-            prefs.edit().putString("rem_file", java.io.File(filesDir, "rem_voice.m4a").absolutePath).putString("rem_mode", "file").apply()
-            btn.text = "⏺ নিজের গলা রেকর্ড (চাপুন, আবার চাপলে থামবে)"
-            Toast.makeText(this, "রেকর্ড সেভ হলো ✓ — টেস্ট করে দেখুন", Toast.LENGTH_SHORT).show()
-            soundStatus()
-            return
-        }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 8)
-            Toast.makeText(this, "মাইক পারমিশন দিয়ে আবার চাপুন", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            val f = java.io.File(filesDir, "rem_voice.m4a")
-            val r = android.media.MediaRecorder()
-            r.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
-            r.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
-            r.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
-            r.setOutputFile(f.absolutePath)
-            r.prepare(); r.start()
-            recorder = r
-            btn.text = "⏹ রেকর্ড হচ্ছে… থামাতে চাপুন"
-        } catch (e: Exception) {
-            recorder = null
-            Toast.makeText(this, "রেকর্ড শুরু হয়নি: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 

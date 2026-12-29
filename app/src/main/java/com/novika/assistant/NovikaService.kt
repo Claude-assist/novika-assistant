@@ -1544,11 +1544,14 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             setButtons(listOf("✔ ঠিক আছে" to { reminderStop = true; remindHandle?.stop(); hideLater(300) }))
         }
         Thread {
-            runCatching {
-                RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play()
+            val fileMode = prefs().getString("rem_mode", "tts") == "file"
+            if (!fileMode) {
+                runCatching {
+                    RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)).play()
+                }
+                Thread.sleep(1200)
             }
-            Thread.sleep(1200)
-            if (!reminderStop) remindHandle = Speaker.speak(this, text, 3)
+            if (!reminderStop) remindHandle = Speaker.speak(this, text, Speaker.repeatPref(this))
             hideLater(25000)
         }.start()
     }

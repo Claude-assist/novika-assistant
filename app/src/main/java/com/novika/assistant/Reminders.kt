@@ -117,6 +117,8 @@ object Speaker {
         }
     }
 
+    fun repeatPref(ctx: Context): Int = ctx.getSharedPreferences("novika", Context.MODE_PRIVATE).getInt("rem_repeat", 3).coerceIn(1, 10)
+
     fun banglaOk(e: TextToSpeech): Boolean {
         for (loc in listOf(Locale("bn", "BD"), Locale("bn", "IN"), Locale("bn"))) {
             if (e.setLanguage(loc) >= TextToSpeech.LANG_AVAILABLE) return true
@@ -137,7 +139,7 @@ object Speaker {
                 val f = runCatching { GeminiVoice.get(ctx.applicationContext, full, v) }.getOrNull()
                 if (h.cancelled) return@Thread
                 if (f != null) {
-                    h.inner = playSound(ctx, "file", f.absolutePath, done) { speakTts(ctx, text, repeat, done) }
+                    h.inner = playSound(ctx, "file", f.absolutePath, repeat, done) { speakTts(ctx, text, repeat, done) }
                         ?: speakTts(ctx, text, repeat, done)
                 } else {
                     Diag.log("reminder", "Gemini ভয়েস পাওয়া যায়নি — ফোনের ভয়েসে বাজালাম")
@@ -146,24 +148,24 @@ object Speaker {
             }.start()
             return h
         }
-        if (mode == "file" || mode == "beep") {
+        if (mode == "file") {
             val f = p.getString("rem_file", "") ?: ""
-            if (mode == "beep" || java.io.File(f).exists()) {
-                val h = playSound(ctx, mode, f, done) { speakTts(ctx, text, repeat, done) }
+            if (java.io.File(f).exists()) {
+                val h = playSound(ctx, mode, f, repeat, done) { speakTts(ctx, text, repeat, done) }
                 if (h != null) return h
             }
         }
         return speakTts(ctx, text, repeat, done)
     }
 
-    private fun playSound(ctx: Context, mode: String, file: String, done: (() -> Unit)?, fallback: () -> Unit): Handle? {
+    private fun playSound(ctx: Context, mode: String, file: String, times: Int, done: (() -> Unit)?, fallback: () -> Unit): Handle? {
         val h = Handle()
         val main = android.os.Handler(android.os.Looper.getMainLooper())
         val uri = if (mode == "file") android.net.Uri.fromFile(java.io.File(file))
         else android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_ALARM)
             ?: android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
         if (uri == null) return null
-        var left = if (mode == "file") 2 else 1
+        var left = if (mode == "file") times else 1
         fun start() {
             val mp = android.media.MediaPlayer()
             h.player = mp
@@ -267,7 +269,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 svc.remind(text)   // সার্ভিস চালু: বক্স + শব্দ + ভয়েস
                 done?.invoke(); return
             }
-            Speaker.speak(ctx, text, 2) { done?.invoke() }
+            Speaker.speak(ctx, text, Speaker.repeatPref(ctx)) { done?.invoke() }
         }
 
         private fun notify(ctx: Context, id: Long, text: String) {
