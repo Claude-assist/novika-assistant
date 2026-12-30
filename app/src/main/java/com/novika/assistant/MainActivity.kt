@@ -505,7 +505,7 @@ class MainActivity : Activity(), TextToSpeech.OnInitListener {
         frame.addView(box, FrameLayout.LayoutParams(-1, -1))
         logo.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(500).start()
         val n = "Novika"
-        val d = "Developer By Ahasanul Haque Akash"
+        val d = "Developed by Ahasanul Haque Akash"
         var step = 0
         val tick = object : Runnable {
             override fun run() {
