@@ -11,19 +11,24 @@ object Translate {
 
     fun hasBangla(s: String) = s.any { it in '\u0980'..'\u09FF' }
 
-    fun toEnglish(text: String): String? {
-        cache[text]?.let { return it }
+    fun toEnglish(text: String): String? = to(text, "en")
+
+    fun toBangla(text: String): String? = to(text, "bn")
+
+    fun to(text: String, lang: String): String? {
+        val key = "$lang|$text"
+        cache[key]?.let { return it }
         return runCatching {
-            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=" +
+            val url = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$lang&dt=t&q=" +
                 URLEncoder.encode(text, "UTF-8"))
             val c = url.openConnection() as HttpURLConnection
-            c.connectTimeout = 4000
-            c.readTimeout = 4000
+            c.connectTimeout = 6000
+            c.readTimeout = 8000
             val body = c.inputStream.bufferedReader().use { it.readText() }
             val seg = JSONArray(body).getJSONArray(0)
             val sb = StringBuilder()
             for (i in 0 until seg.length()) sb.append(seg.getJSONArray(i).optString(0))
-            sb.toString().trim().takeIf { it.isNotEmpty() }?.also { cache[text] = it }
+            sb.toString().trim().takeIf { it.isNotEmpty() }?.also { cache[key] = it }
         }.getOrNull()
     }
 }

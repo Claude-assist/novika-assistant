@@ -306,6 +306,7 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             is Engine.Cmd.TimerCtl -> timerControl(c.action)
             is Engine.Cmd.AppNav -> appNav(c.app, c.target)
             Engine.Cmd.ReadScreen -> readAloud()
+            Engine.Cmd.TranslateScreen -> translateScreen()
             Engine.Cmd.TakePhoto -> takePhoto()
             is Engine.Cmd.Alarm -> setAlarm(c.hour, c.minute)
             is Engine.Cmd.OpenApp -> openApp(c.app)
@@ -971,6 +972,20 @@ class NovikaService : AccessibilityService(), TextToSpeech.OnInitListener {
             Thread.sleep(700)
         }
         flash(if (node != null && tap(node)) "ছবি তুললাম" else "শাটার বাটন পাইনি, নিজে চাপুন")
+    }
+
+    /** স্ক্রিনের লেখা বাংলায় অনুবাদ করে পড়ে শোনায় (ইন্টারনেট লাগে) */
+    private fun translateScreen() {
+        val s = readScreen()
+        val parts = s.texts.filter { it.isNotBlank() }.distinct().take(20)
+        if (parts.isEmpty()) { flash("স্ক্রিনে পড়ার মতো কিছু পাইনি"); return }
+        val joined = parts.joinToString("\n").take(1500)
+        val out = if (joined.count { it in '\u0980'..'\u09FF' } > joined.length / 3) joined
+        else Translate.toBangla(joined)
+        if (out == null) { flash("অনুবাদ করা গেল না — ইন্টারনেট দেখুন"); return }
+        val text = out.replace("\n", "। ").take(600)
+        flash(text)
+        speak(text)
     }
 
     private fun readAloud() {

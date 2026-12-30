@@ -143,6 +143,13 @@ class EngineTest {
         assertNotNull(p("ওয়াইফাই বন্ধ করো") as Engine.Cmd.Tile)
     }
 
+    @Test fun translateScreenCommand() {
+        assertEquals(Engine.Cmd.TranslateScreen, p("ট্রান্সলেট স্ক্রিন"))
+        assertEquals(Engine.Cmd.TranslateScreen, p("translate screen"))
+        assertEquals(Engine.Cmd.TranslateScreen, p("স্ক্রিন অনুবাদ করো"))
+        assertEquals(Engine.Cmd.ReadScreen, p("স্ক্রিন পড়ো"))
+    }
+
     @Test fun realTasksFallThroughToAi() {
         assertNull(p("ফেসবুকে একটা পোস্ট করো যে আজ আমি খুব খুশি"))
         assertNull(p("আমার সবচেয়ে বেশি ব্যাটারি কোন অ্যাপ খরচ করছে সেটা বের করো"))
